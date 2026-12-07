@@ -20,6 +20,21 @@
 
 ### Añadido
 
+- **laimweb: aviso de cookies y reanudación segura de la sesión** (decisión
+  del usuario 2026-12-07). En la primera visita a cualquier página sale el
+  aviso clásico de cookies en español (ids fijos `#cookie-consent-banner`,
+  `#cookie-consent-accept` «Aceptar», `#cookie-consent-reject` «Rechazar»;
+  «Cookies» en el pie lo vuelve a abrir). La elección se recuerda 12 meses
+  (`laim_cookie_consent`). Solo con «Aceptar», tras el login se emite la
+  cookie `__Host-laim_resume` (HttpOnly, Secure, SameSite=Strict, Path=/)
+  desde `POST /api/laim-session/resume-cookie` con un nonce de un solo uso
+  (60 s); `POST /api/laim-session/resume-cookie/clear` la caduca. Si Reflex da
+  un token nuevo (estado vacío) tras un corte del websocket, la sesión se
+  recupera: id de 256 bits guardado en Redis solo como sha256, ligado al
+  User-Agent, TTL = vida de la sesión, validado contra el middleware,
+  rotado en cada uso y revocado al cerrar sesión. Rechazar deja la web como
+  antes. `AGENTS.md` § 34.10.3. `version_laimweb → 0.13.0`.
+
 - **Baja de cuentas de laimweb, siempre lógica** (laim_qa D00871559da39). Cada
   usuario puede darse de baja desde el panel «Sesión activa» («Darme de baja»,
   pide la contraseña actual) y un administrador puede dar de baja cuentas de
@@ -38,6 +53,27 @@
   `versions.yml` (capa compartida → todas las apps Python): backend_core
   0.8.37, broker 0.8.15, middleware 0.8.19, laimweb 0.12.73, frontend 0.8.31,
   backoffice 0.8.14, backend_ia 0.8.7, laim_forum 0.7.23.
+
+### Corregido
+
+- **laimweb: un corte transitorio ya no cierra la sesión.** La renovación
+  distingue el rechazo real (401/403, o el 401 del backend core envuelto en
+  502) de un fallo transitorio (red, timeout, 5xx, 429): reintenta con backoff
+  0,5/1/2 s + jitter y solo el rechazo o la sesión caducada piden el login;
+  ante un 401 relee `laim:session_tokens` por si otra pestaña rotó el token.
+  Los bucles de fondo paran cuando el cliente lleva 120 s sin socket en
+  Redis, usan latidos en vez de booleanos que sobrevivían a un reinicio del
+  worker, y no llaman a la red con el lock del estado (renovación, auditoría,
+  sondeo del foro, Configuración › Foro, `set_menu`). El foro deja de
+  sondearse al salir de `/foro` y el intervalo pasa de 3 a 15 s en todos los
+  `env.yaml`. Redis de la sesión con `ConnectionPool` único y reintentos
+  50/200/500 ms; una lectura fallida ya no equivale a «sin sesión».
+  `clear_session` no limpiaba el estado (`super().clear_session()` solo creaba
+  un EventSpec): corregido. Logs `[LAIM WS]` / `[LAIM SESSION]` (tokens a 8
+  caracteres) y los avisos «token owner not found» / «lost and found»
+  limitados a uno por minuto y token. Ping de Socket.IO 15 s / 30 s por
+  defecto en el entrypoint. Solo laimweb usa
+  `reflex_shared/laim_shared_session_state.py`: `version_laimweb → 0.13.0`.
 
 ## [2026-11-17] - Login de laimweb: bloqueo tras 5 claves erróneas y mensajes honestos
 

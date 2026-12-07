@@ -99,4 +99,4 @@ class TestLaimRedisKeyPrefix:
         )
         source = source_path.read_text(encoding="utf-8")
         assert "def _redis_tokens_key" in source
-        assert 'f"{LAIM_REDIS_KEY_PREFIX}{self.session_id}"' in source
+        assert 'f"{LAIM_REDIS_KEY_PREFIX}{session_id}"' in source

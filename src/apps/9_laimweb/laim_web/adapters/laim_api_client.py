@@ -13,6 +13,7 @@ gestionado internamente por el backend core.
 from __future__ import annotations
 
 import base64
+import random
 import time
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,8 @@ MSG_LOGIN_UNAVAILABLE = "No se pudo iniciar sesión. Inténtelo más tarde."
 MSG_LOGIN_FIELDS_REQUIRED = "Introduzca su usuario y su contraseña."
 MSG_LOGIN_USERNAME_REQUIRED = "Introduzca su usuario."
 MSG_LOGIN_PASSWORD_REQUIRED = "Introduzca su contraseña."
-MSG_USER_DISABLED = "El usuario no está habilitado. Contacta con soporte."
+MSG_SESSION_EXPIRED = "La sesión ha expirado, por favor inicie sesión nuevamente"
+MSG_USER_DISABLED ="El usuario no está habilitado. Contacta con soporte."
 # Baja lógica: backend_core solo lo dice con la contraseña correcta.
 MSG_ACCOUNT_CLOSED = (
     "Esta cuenta está dada de baja. Si quieres recuperarla, contacta con soporte."
@@ -212,32 +214,65 @@ def get_laim_product_script_command(edition: str, platform: str) -> str:
     return f'curl -fsSL "{get_laim_product_script_url(edition, platform)}" | bash'
 
 
-def _request_middleware(
-    method: str,
-    endpoint: str,
-    payload: dict[str, Any] | None = None,
-    access_token: str = "",
-    session_token: str = "",
-    timeout: float = 30.0,
-) -> dict[str, Any]:
-    """Ejecuta una petición HTTP al middleware.
+FAILURE_AUTH_REJECTED = "auth_rejected"
+FAILURE_TRANSIENT = "transient"
+FAILURE_OTHER = "other"
 
-    Propaga headers de autenticación y trazabilidad.
+# 3 reintentos tras el primer intento: ~0.5 s, 1 s y 2 s (+ hasta un 25 %
+# de jitter). Solo para GET (idempotentes) y para /laim/refresh-token.
+RETRY_BASE_DELAYS: tuple[float, ...] = (0.5, 1.0, 2.0)
+RETRY_ENDPOINTS: frozenset[str] = frozenset({"/laim/refresh-token"})
+_TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
+# El middleware envuelve en 502 el rechazo real del backend core
+# («Error del backend core: 401 - …», interfacetocore.py → broker 401 →
+# middleware 502). Un 502 sin esa marca es una caída de la cadena.
+_CORE_REJECTION_MARKERS = ("backend core: 401", "backend core: 403")
+
+# Inyectables en tests.
+_http_transport: httpx.BaseTransport | None = None
+_retry_sleep = time.sleep
+_retry_jitter = random.uniform
+
+
+def classify_failure(status_code: int | None, detail: object = "") -> str:
+    """Clasifica un fallo del middleware.
+
+    ``auth_rejected``: 401/403 o el 401/403 del backend core envuelto en 502.
+    ``transient``: error de red/timeout (sin status), 429 y 5xx.
+    ``other``: el resto de 4xx (validación, datos).
     """
-    base_url = _get_middleware_base_url()
-    url = f"{base_url}{endpoint}"
+    text = str(detail or "").lower()
+    if status_code in (401, 403):
+        return FAILURE_AUTH_REJECTED
+    if status_code is None:
+        return FAILURE_TRANSIENT
+    if any(marker in text for marker in _CORE_REJECTION_MARKERS):
+        return FAILURE_AUTH_REJECTED
+    if status_code in _TRANSIENT_STATUS or status_code >= 500:
+        return FAILURE_TRANSIENT
+    return FAILURE_OTHER
 
-    headers: dict[str, str] = {
-        "Content-Type": "application/json",
-        "X-Client-App": "laimweb",
-    }
-    if access_token:
-        headers["Authorization"] = f"Bearer {access_token}"
-    if session_token:
-        headers["X-Session-Token"] = session_token
 
+def _backoff_delay(attempt: int) -> float:
+    base = RETRY_BASE_DELAYS[min(attempt, len(RETRY_BASE_DELAYS) - 1)]
+    return base + _retry_jitter(0.0, base * 0.25)
+
+
+def _http_client(timeout: float) -> httpx.Client:
+    if _http_transport is not None:
+        return httpx.Client(timeout=timeout, transport=_http_transport)
+    return httpx.Client(timeout=timeout)
+
+
+def _request_middleware_once(
+    method: str,
+    url: str,
+    payload: dict[str, Any] | None,
+    headers: dict[str, str],
+    timeout: float,
+) -> dict[str, Any]:
     try:
-        with httpx.Client(timeout=timeout) as client:
+        with _http_client(timeout) as client:
             response = client.request(
                 method=method,
                 url=url,
@@ -254,12 +289,70 @@ def _request_middleware(
                 detail = body.get("detail", body.get("error", detail))
         except ValueError:
             pass
+        try:
+            status_code = int(exc.response.status_code)
+        except (TypeError, ValueError):
+            status_code = 0
         return {
             "success": False,
             "error": str(detail),
+            "status_code": status_code,
+            "failure_kind": classify_failure(status_code, detail),
         }
     except httpx.RequestError as exc:
-        return {"success": False, "error": f"Error de conexión: {exc}"}
+        return {
+            "success": False,
+            "error": f"Error de conexión: {exc}",
+            "status_code": None,
+            "failure_kind": FAILURE_TRANSIENT,
+        }
+
+
+def _request_middleware(
+    method: str,
+    endpoint: str,
+    payload: dict[str, Any] | None = None,
+    access_token: str = "",
+    session_token: str = "",
+    timeout: float = 30.0,
+    retries: int | None = None,
+) -> dict[str, Any]:
+    """Ejecuta una petición HTTP al middleware.
+
+    Propaga headers de autenticación y trazabilidad. Los GET y la
+    renovación de tokens se reintentan ante fallos transitorios (red,
+    timeout, 429, 5xx); un rechazo de autenticación nunca se reintenta.
+    Un fallo devuelve además ``status_code`` y ``failure_kind``.
+    """
+    base_url = _get_middleware_base_url()
+    url = f"{base_url}{endpoint}"
+
+    headers: dict[str, str] = {
+        "Content-Type": "application/json",
+        "X-Client-App": "laimweb",
+    }
+    if access_token:
+        headers["Authorization"] = f"Bearer {access_token}"
+    if session_token:
+        headers["X-Session-Token"] = session_token
+
+    if retries is None:
+        path = endpoint.split("?", 1)[0]
+        idempotent = method.upper() == "GET" or path in RETRY_ENDPOINTS
+        retries = len(RETRY_BASE_DELAYS) if idempotent else 0
+
+    attempt = 0
+    while True:
+        result = _request_middleware_once(method, url, payload, headers, timeout)
+        if (
+            not isinstance(result, dict)
+            or result.get("success", True) is not False
+            or result.get("failure_kind") != FAILURE_TRANSIENT
+            or attempt >= retries
+        ):
+            return result
+        _retry_sleep(_backoff_delay(attempt))
+        attempt += 1
 
 
 def _forum_headers(access_token: str, session_token: str) -> dict[str, str]:
@@ -1359,7 +1452,14 @@ def ensure_valid_tokens(
     access_expires_at: int,
     session_expires_at: int,
 ) -> dict[str, Any]:
-    """Garantiza tokens válidos renovándolos si es necesario."""
+    """Garantiza tokens válidos renovándolos si es necesario.
+
+    ``outcome``: ``valid`` (no hacía falta), ``renewed``, ``transient``
+    (fallo de red/5xx/429: la sesión sigue y se reintenta en la siguiente
+    vuelta), ``auth_rejected`` (401/403 real) o ``expired`` (la sesión
+    JWT ya caducó). ``error`` solo se rellena en los dos últimos: son los
+    únicos que deben volver a pedir el login.
+    """
     result: dict[str, Any] = {
         "renewed": False,
         "access_token": access_token,
@@ -1367,25 +1467,33 @@ def ensure_valid_tokens(
         "access_expires_at": access_expires_at,
         "session_expires_at": session_expires_at,
         "error": "",
+        "outcome": "valid",
     }
 
     if not _should_renew_token(access_expires_at):
         return result
 
-    if _should_renew_token(session_expires_at):
-        result["error"] = "La sesión ha expirado, por favor inicie sesión nuevamente"
+    if session_expires_at <= 0 or session_expires_at <= time.time():
+        result["outcome"] = "expired"
+        result["error"] = MSG_SESSION_EXPIRED
         return result
 
     response = laim_refresh_token(session_token)
     if response.get("success") and response.get("access_token"):
         result["renewed"] = True
+        result["outcome"] = "renewed"
         result["access_token"] = response["access_token"]
         result["session_token"] = response.get("session_token", session_token)
         result["access_expires_at"] = int(response.get("access_expires_at", 0))
         result["session_expires_at"] = int(response.get("session_expires_at", 0))
         return result
 
-    result["error"] = response.get("error", "No se pudieron renovar los tokens")
+    if response.get("failure_kind") == FAILURE_AUTH_REJECTED:
+        result["outcome"] = "auth_rejected"
+        result["error"] = MSG_SESSION_EXPIRED
+        return result
+
+    result["outcome"] = "transient"
     return result
 
 

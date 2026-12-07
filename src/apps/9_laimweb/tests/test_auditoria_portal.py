@@ -23,15 +23,16 @@ def test_download_button_records_auditoria() -> None:
 
 
 def test_set_menu_and_heartbeat_call_seccion() -> None:
-    assert "def _record_auditoria_seccion" in _STATE
+    # La red va en segundo plano, fuera del lock del estado (2026-12-07).
+    assert "async def record_auditoria_seccion_bg" in _STATE
     assert "auditoria_heartbeat_loop" in _STATE
-    assert "def auditoria_heartbeat_visible" in _STATE
+    assert "async def auditoria_heartbeat_visible" in _STATE
     assert "document.visibilityState" in _STATE
-    assert "self._record_auditoria_seccion(item)" in _STATE
+    assert "LaimWebState.record_auditoria_seccion_bg(item)" in _STATE
 
 
 def test_forum_load_records_foro_seccion() -> None:
-    assert 'recorder("foro")' in _MIXIN
+    assert 'record_auditoria_seccion_bg("foro")' in _MIXIN
 
 
 def test_client_exposes_auditoria_endpoints() -> None:

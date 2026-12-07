@@ -7,20 +7,81 @@ con prefijo ``laim:``.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import time
+import uuid
 from typing import Any
 
 import reflex as rx
 from reflex.event import event
 
+from laim_web import session_loops, session_resume
 from laim_web.display_format import DEFAULT_EDITION, edition_label, format_display_datetime
 from laim_web.laim_config_mixin import LaimConfigMixin
 from laim_web.laim_forum_mixin import LaimForumMixin
-from laim_web.shared_state import LaimSharedSessionState
+from laim_web.session_loops import (
+    STOP_AUTH_REJECTED,
+    STOP_CLIENT_GONE,
+    STOP_LOGGED_OUT,
+    STOP_SESSION_CHANGED,
+    STOP_SESSION_EXPIRED,
+    STOP_SUPERSEDED,
+    ClientPresenceTracker,
+    loop_heartbeat_is_stale,
+)
+from laim_web.session_renewal import (
+    OUTCOME_ADOPTED,
+    OUTCOME_AUTH_REJECTED,
+    OUTCOME_RENEWED,
+    OUTCOME_SESSION_EXPIRED,
+    OUTCOME_TRANSIENT,
+    RenewalDecision,
+    RenewalSnapshot,
+    run_renewal_step,
+)
+from laim_web.shared_state import LaimSharedSessionState, laim_shared_module
 
 EventHandlerReturn = Any
+
+_session_logger = logging.getLogger("laimweb.session")
+
+# Bucles de fondo: intervalo entre vueltas (s). on_page_load relanza un
+# bucle cuyo latido tiene más de dos intervalos.
+RENEWAL_LOOP_INTERVAL = 60
+AUDITORIA_LOOP_INTERVAL = 30
+
+# Inyectables en tests (reloj, espera y sonda de presencia del socket).
+_wall_clock = time.time
+_mono_clock = time.monotonic
+_loop_sleep = asyncio.sleep
+_presence_probe = session_loops.client_socket_present
+
+
+def _mask(value: str) -> str:
+    return laim_shared_module.mask_token(value)
+
+
+def _plain(value: Any) -> Any:
+    """Copia profunda de un valor de estado (sin MutableProxy)."""
+    wrapped = getattr(value, "__wrapped__", None)
+    return copy.deepcopy(wrapped if wrapped is not None else value)
+
+
+def _cleanup_remote_session(session_id: str, resume_hash: str) -> None:
+    """Borra en Redis los tokens y el resume de una sesión (fuera del lock)."""
+    if session_id:
+        try:
+            laim_shared_module.delete_session_tokens(session_id)
+        except Exception as exc:  # noqa: BLE001
+            _session_logger.warning(
+                "[LAIM SESSION] no se borraron los tokens sid=%s: %s",
+                _mask(session_id),
+                type(exc).__name__,
+            )
+    if resume_hash:
+        session_resume.revoke_resume_hash(resume_hash)
 
 PUBLIC_TICKET_OPERATOR = "Soporte LAIM"
 
@@ -116,7 +177,14 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
     active_menu: str = "inicio"
     sidebar_menu_open: bool = False
     sidebar_forum_open: bool = False
-    _auditoria_heartbeat_running: bool = False
+    # Latidos (epoch s) e id del bucle vivo. Sustituyen a los booleanos
+    # *_running, que sobrevivían en Redis a un reinicio del worker.
+    _auditoria_heartbeat_at: float = 0.0
+    _auditoria_loop_id: str = ""
+    _token_renewal_heartbeat: float = 0.0
+    _token_renewal_loop_id: str = ""
+    # sha256 del id de reanudación de esta sesión (nunca el id en claro).
+    _resume_id_hash: str = ""
     static_page_content: str = ""
     inicio_page_title: str = ""
     inicio_sections: list[dict[str, str]] = []
@@ -413,8 +481,6 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
     contact_thanks_open: bool = False
     _pending_contact_screenshot: dict[str, str] | None = None
 
-    _token_renewal_running: bool = False
-
     @event
     def set_reg_username(self, value: str) -> None:
         self.reg_username = value
@@ -541,10 +607,14 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
         auto_login_started = False
         reset_captcha = False
         recheck_cap = False
+        post_login: list[Any] = []
+        # El login es red: fuera del lock del estado.
+        login_result: dict[str, Any] = {}
+        if result.get("success"):
+            login_result = await asyncio.to_thread(laim_login, username, password)
         async with self:
             try:
                 if result.get("success"):
-                    login_result = laim_login(username, password)
                     if self._apply_laim_login_success(
                         login_result,
                         user_email_fallback=email,
@@ -557,6 +627,7 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
                         self.reg_mobile = ""
                         self.reg_hcaptcha_token = ""
                         auto_login_started = True
+                        post_login = self._post_login_events()
                     else:
                         self.register_message = result.get(
                             "message",
@@ -591,7 +662,8 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
             # Si Cap está caído, el aviso de servicio sustituye al de repetir.
             yield LaimWebState.check_cap_service
         if auto_login_started:
-            yield LaimWebState.auto_renew_tokens_loop
+            for item in post_login:
+                yield item
 
     @event
     def open_login_modal(self) -> None:
@@ -900,19 +972,52 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
 
         self._load_static_page(self.active_menu)
 
+    def _loop_start_events(self, now: float) -> list[Any]:
+        """Bucles que hay que (re)lanzar: sin latido reciente o nunca lanzados.
+
+        Reclama cada bucle escribiendo ya su latido, para que dos cargas
+        seguidas no lancen dos copias. Si un bucle viejo seguía vivo, el
+        nuevo cambia el id y el viejo sale en su siguiente vuelta.
+        """
+        events: list[Any] = []
+        if not self.is_logged_in:
+            return events
+        if self.session_token and loop_heartbeat_is_stale(
+            self._token_renewal_heartbeat, RENEWAL_LOOP_INTERVAL, now
+        ):
+            self._token_renewal_heartbeat = now
+            events.append(LaimWebState.auto_renew_tokens_loop)
+        if loop_heartbeat_is_stale(
+            self._auditoria_heartbeat_at, AUDITORIA_LOOP_INTERVAL, now
+        ):
+            self._auditoria_heartbeat_at = now
+            events.append(LaimWebState.auditoria_heartbeat_loop)
+        return events
+
     @rx.event
     def on_page_load(self) -> EventHandlerReturn:
         """Carga inicial de la página."""
         self._sync_menu_for_session()
+        # La portada no es el foro: no se sondea el foro desde aquí.
+        self.forum_poll_enabled = False
         events: list[Any] = []
+        client_token = self.router.session.client_token
+        resume_cookie = ""
         if self.is_logged_in:
-            self._record_auditoria_seccion(self.active_menu)
-        if self.is_logged_in and self.session_token and not self._token_renewal_running:
-            self._token_renewal_running = True
-            events.append(LaimWebState.auto_renew_tokens_loop)
-        if self.is_logged_in and not self._auditoria_heartbeat_running:
-            self._auditoria_heartbeat_running = True
-            events.append(LaimWebState.auditoria_heartbeat_loop)
+            events.append(LaimWebState.record_auditoria_seccion_bg(self.active_menu))
+            events.extend(self._loop_start_events(_wall_clock()))
+        else:
+            resume_cookie = session_resume.resume_id_from_cookie_header(
+                self.router.headers.cookie
+            )
+            if resume_cookie:
+                events.append(LaimWebState.resume_session_bg)
+        _session_logger.info(
+            "[LAIM SESSION] hydrate token=%s logged_in=%s resumed=%s",
+            _mask(client_token),
+            self.is_logged_in,
+            "pending" if resume_cookie else "no",
+        )
         if not events:
             return None
         if len(events) == 1:
@@ -1039,14 +1144,17 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
         previous = self.active_menu
         self.active_menu = item
         self._load_static_page(item)
-        self._record_auditoria_seccion(item)
+        # set_menu solo navega dentro de la portada: el foro deja de sondearse.
+        self.forum_poll_enabled = False
+        # Sin red bajo el lock: auditoría y cargas del foro van en segundo plano.
+        events: list[Any] = []
+        if self.is_logged_in:
+            events.append(LaimWebState.record_auditoria_seccion_bg(item))
         if previous == "config_foro" and item != "config_foro":
-            self.forum_load_catalog()
+            events.append(LaimWebState.forum_load_catalog_bg)
         if item == "config_foro":
             self.forum_admin_view = "hub"
-            self.forum_service_refresh_health()
-            self.forum_load_admin_panel()
-            self.forum_load_admin_extended()
+            events.append(LaimWebState.load_config_foro_bg)
         if item == "contacto":
             self._prepare_contact_form()
         else:
@@ -1054,9 +1162,109 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
             self.contact_preview_open = False
             self.contact_thanks_open = False
         if item == "escenarios":
-            return self._start_escenario_playback()
+            events.append(self._start_escenario_playback())
         if item == "registro":
-            return LaimWebState.load_installations
+            events.append(LaimWebState.load_installations)
+        return events or None
+
+    # ------------------------------------------------------------------
+    # Trabajo de red fuera del lock del estado
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def _detachable_var_names(cls) -> list[str]:
+        """Campos que se copian a una instancia desconectada (sin computadas)."""
+        from reflex.vars.base import ComputedVar
+
+        names = set(cls.base_vars) | set(cls.backend_vars)
+        names |= {
+            name
+            for name, var in cls.inherited_vars.items()
+            if not isinstance(var, ComputedVar)
+        }
+        names |= set(cls.inherited_backend_vars)
+        skip = {"router", "router_data", "is_hydrated", "_reflex_internal_links"}
+        return sorted(n for n in names if n not in skip and n not in cls.computed_vars)
+
+    def _detached_snapshot(self) -> dict[str, Any]:
+        """Copia de los campos del estado (se toma bajo el lock)."""
+        return {name: _plain(getattr(self, name)) for name in self._detachable_var_names()}
+
+    @classmethod
+    def _run_detached_sync(
+        cls, before: dict[str, Any], method_name: str, args: tuple[Any, ...]
+    ) -> dict[str, Any]:
+        """Ejecuta ``method_name`` sobre una copia del estado (en un hilo).
+
+        Devuelve solo los campos que el método cambió.
+        """
+        root = cls.get_root_state()(_reflex_internal_init=True)
+        shadow = root.get_substate(cls.get_full_name().split("."))
+        for name, value in before.items():
+            try:
+                setattr(shadow, name, copy.deepcopy(value))
+            except Exception:  # noqa: BLE001
+                continue
+        getattr(shadow, method_name)(*args)
+        changed: dict[str, Any] = {}
+        for name, old in before.items():
+            new = _plain(getattr(shadow, name))
+            if new != old:
+                changed[name] = new
+        return changed
+
+    async def _run_detached(self, method_name: str, *args: Any) -> None:
+        """Lee bajo el lock, llama a la red sin él y escribe bajo el lock.
+
+        Solo escribe si la sesión no cambió y si nadie tocó el campo entre
+        medias (la escritura concurrente gana).
+        """
+        async with self:
+            if not self.is_logged_in:
+                return
+            session_id = self.session_id
+            before = self._detached_snapshot()
+        try:
+            changed = await asyncio.to_thread(
+                type(self)._run_detached_sync, before, method_name, args
+            )
+        except Exception as exc:  # noqa: BLE001
+            _session_logger.warning(
+                "[LAIM SESSION] %s falló fuera del lock: %s", method_name, type(exc).__name__
+            )
+            return
+        async with self:
+            if self.session_id != session_id or not self.is_logged_in:
+                return
+            for name, value in changed.items():
+                if _plain(getattr(self, name)) == before.get(name):
+                    setattr(self, name, value)
+
+    @rx.event(background=True)
+    async def forum_load_catalog_bg(self) -> None:
+        """Recarga el catálogo del foro al salir de Configuración › Foro."""
+        await self._run_detached("forum_load_catalog")
+
+    @rx.event(background=True)
+    async def load_config_foro_bg(self) -> None:
+        """Carga Configuración › Foro LAIM sin bloquear el estado."""
+        await self._run_detached("forum_service_refresh_health")
+        await self._run_detached("forum_load_admin_panel")
+        await self._run_detached("forum_load_admin_extended")
+
+    @rx.event(background=True)
+    async def forum_page_extras_bg(self) -> None:
+        """Avatar propio y avisos del foro al entrar en /foro."""
+        await self._run_detached("_forum_sync_my_avatar_preview")
+        await self._run_detached("forum_poll_notifications")
+
+    @rx.event(background=True)
+    async def forum_poll_tick_bg(self) -> None:
+        """Una vuelta de sondeo del foro (notificaciones e hilo activo)."""
+        async with self:
+            enabled = bool(self.forum_poll_enabled)
+        if enabled:
+            await self._run_detached("forum_poll_tick")
 
     def _auditoria_seccion_name(self, item: str) -> str:
         from laim_web.dynamic_import import load_module_from_path
@@ -1071,18 +1279,21 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
         )
         return domain.seccion_from_menu(item)
 
-    def _record_auditoria_seccion(self, item: str) -> None:
-        if not self.is_logged_in or not self.access_token or not self.session_token:
-            return
-        try:
-            from laim_web.adapters.laim_api_client import laim_auditoria_seccion
+    @rx.event(background=True)
+    async def record_auditoria_seccion_bg(self, item: str) -> None:
+        """Anota la sección visitada: tokens bajo el lock, red fuera."""
+        from laim_web.adapters.laim_api_client import laim_auditoria_seccion
 
-            laim_auditoria_seccion(
-                self._auditoria_seccion_name(item),
-                self.access_token,
-                self.session_token,
+        async with self:
+            if not self.is_logged_in or not self.access_token or not self.session_token:
+                return
+            seccion = self._auditoria_seccion_name(item)
+            access_token, session_token = self.access_token, self.session_token
+        try:
+            await asyncio.to_thread(
+                laim_auditoria_seccion, seccion, access_token, session_token
             )
-        except Exception:
+        except Exception:  # noqa: BLE001
             pass
 
     @event
@@ -1094,30 +1305,67 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
             callback=LaimWebState.auditoria_heartbeat_visible,
         )
 
-    @event
-    def auditoria_heartbeat_visible(self, state: str) -> None:
-        if str(state) != "visible" or not self.is_logged_in:
-            return
-        try:
-            from laim_web.adapters.laim_api_client import laim_auditoria_heartbeat
+    @rx.event(background=True)
+    async def auditoria_heartbeat_visible(self, state: str) -> None:
+        """Latido de auditoría si la pestaña está visible (red fuera del lock)."""
+        from laim_web.adapters.laim_api_client import laim_auditoria_heartbeat
 
-            laim_auditoria_heartbeat(
-                self.access_token,
-                self.session_token,
-                self._auditoria_seccion_name(self.active_menu),
+        if str(state) != "visible":
+            return
+        async with self:
+            if not self.is_logged_in:
+                return
+            access_token, session_token = self.access_token, self.session_token
+            seccion = self._auditoria_seccion_name(self.active_menu)
+        try:
+            await asyncio.to_thread(
+                laim_auditoria_heartbeat, access_token, session_token, seccion
             )
-        except Exception:
+        except Exception:  # noqa: BLE001
             pass
 
     @rx.event(background=True)
     async def auditoria_heartbeat_loop(self) -> EventHandlerReturn:
+        """Latido de auditoría cada 30 s mientras haya sesión y cliente."""
+        loop_id = uuid.uuid4().hex
+        async with self:
+            if not self.is_logged_in:
+                return
+            self._auditoria_loop_id = loop_id
+            self._auditoria_heartbeat_at = _wall_clock()
+            client_token = self.router.session.client_token
+        _session_logger.info(
+            "[LAIM SESSION] loop start name=auditoria token=%s pid=%s",
+            _mask(client_token),
+            session_loops.worker_pid(),
+        )
+        tracker = ClientPresenceTracker()
+        reason = ""
         while True:
-            await asyncio.sleep(30)
+            await _loop_sleep(AUDITORIA_LOOP_INTERVAL)
             async with self:
+                if self._auditoria_loop_id != loop_id:
+                    reason = STOP_SUPERSEDED
+                    break
                 if not self.is_logged_in:
-                    self._auditoria_heartbeat_running = False
-                    return
-            yield LaimWebState.auditoria_heartbeat_tick
+                    reason = STOP_LOGGED_OUT
+                    break
+                self._auditoria_heartbeat_at = _wall_clock()
+            present = await _presence_probe(client_token)
+            if tracker.should_stop(present, _mono_clock()):
+                reason = STOP_CLIENT_GONE
+                break
+            if present is not False:
+                yield LaimWebState.auditoria_heartbeat_tick
+        async with self:
+            if self._auditoria_loop_id == loop_id:
+                self._auditoria_loop_id = ""
+                self._auditoria_heartbeat_at = 0.0
+        _session_logger.info(
+            "[LAIM SESSION] loop stop name=auditoria reason=%s token=%s",
+            reason,
+            _mask(client_token),
+        )
 
     def _escenario_clamp_step(self) -> None:
         """Mantiene el índice de fase dentro del escenario activo."""
@@ -1654,11 +1902,14 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
                 return
             access_token = self.access_token
             session_token = self.session_token
-        result = laim_ticket_notifications_pending(
-            access_token=access_token, session_token=session_token
+            session_id = self.session_id
+        result = await asyncio.to_thread(
+            laim_ticket_notifications_pending,
+            access_token=access_token,
+            session_token=session_token,
         )
         async with self:
-            if not result.get("success"):
+            if self.session_id != session_id or not result.get("success"):
                 return
             items = result.get("items") or []
             if not items:
@@ -1703,11 +1954,14 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
                 return
             access_token = self.access_token
             session_token = self.session_token
-        result = laim_install_notifications_pending(
-            access_token=access_token, session_token=session_token
+            session_id = self.session_id
+        result = await asyncio.to_thread(
+            laim_install_notifications_pending,
+            access_token=access_token,
+            session_token=session_token,
         )
         async with self:
-            if not result.get("success"):
+            if self.session_id != session_id or not result.get("success"):
                 return
             items = result.get("items") or []
             if not items:
@@ -2029,8 +2283,26 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
             self._load_static_page(self.active_menu)
             if self.active_menu == "config_foro" and self.forum_admin_view != "hub":
                 self.forum_admin_open_view(self.forum_admin_view)
-        self._token_renewal_running = True
+        # Reclama el bucle de renovación: lo lanza quien llama.
+        self._token_renewal_heartbeat = _wall_clock()
         return True
+
+    def _post_login_events(self) -> list[Any]:
+        """Bucles, auditoría y (con permiso de cookies) la cookie de reanudación."""
+        now = _wall_clock()
+        events: list[Any] = [LaimWebState.auto_renew_tokens_loop]
+        self._token_renewal_heartbeat = now
+        if loop_heartbeat_is_stale(self._auditoria_heartbeat_at, AUDITORIA_LOOP_INTERVAL, now):
+            self._auditoria_heartbeat_at = now
+            events.append(LaimWebState.auditoria_heartbeat_loop)
+        events.append(LaimWebState.record_auditoria_seccion_bg(self.active_menu))
+        events.append(
+            rx.call_script(
+                session_resume.READ_CONSENT_SCRIPT,
+                callback=LaimWebState.resume_consent_checked,
+            )
+        )
+        return events
 
     @event
     def handle_login(self) -> EventHandlerReturn:
@@ -2061,12 +2333,7 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
 
         if self._apply_laim_login_success(result):
             self.loading = False
-            events: list[Any] = [LaimWebState.auto_renew_tokens_loop]
-            self._record_auditoria_seccion(self.active_menu)
-            if not self._auditoria_heartbeat_running:
-                self._auditoria_heartbeat_running = True
-                events.append(LaimWebState.auditoria_heartbeat_loop)
-            return events
+            return self._post_login_events()
 
         self.loading = False
 
@@ -2078,8 +2345,12 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
         access_token = self.access_token
         session_token = self.session_token
 
-        self._token_renewal_running = False
-        self._auditoria_heartbeat_running = False
+        # Los bucles ven el id vacío y terminan en su siguiente vuelta.
+        self._token_renewal_loop_id = ""
+        self._token_renewal_heartbeat = 0.0
+        self._auditoria_loop_id = ""
+        self._auditoria_heartbeat_at = 0.0
+        self.forum_poll_enabled = False
 
         if access_token and session_token:
             laim_logout(access_token, session_token)
@@ -2097,7 +2368,8 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
         self.register_modal_open = False
         self.register_message = ""
 
-        return rx.redirect("/")
+        # La cookie HttpOnly solo la puede caducar el servidor.
+        return [rx.call_script(session_resume.clear_cookie_script()), rx.redirect("/")]
 
     def check_token_expiration(self) -> dict[str, Any]:
         """Evalúa expiración de tokens JWT."""
@@ -2129,8 +2401,9 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
             session_expires_at=self.session_token_expires_at,
         )
 
-        if result.get("error"):
-            self._open_relogin_in_place(str(result["error"]))
+        outcome = result.get("outcome")
+        if outcome in ("auth_rejected", "expired"):
+            self._open_relogin_in_place(str(result.get("error") or ""))
             return False
 
         if result.get("renewed"):
@@ -2141,88 +2414,302 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
                 session_expires_at=result["session_expires_at"],
             )
 
+        # «transient»: la sesión sigue; el bucle vuelve a intentarlo.
         return True
 
-    def _open_relogin_in_place(self, message: str = "") -> None:
-        """Pide de nuevo el login sin sacar al usuario de la página actual."""
+    def _clear_session_local(self) -> None:
+        """Limpia la sesión del estado sin tocar Redis (para usar bajo el lock)."""
+        laim_shared_module.unwrap_handler(
+            laim_shared_module.SharedSessionState.clear_session
+        )(self)
+        self.current_app = "laimweb"
+        self._resume_id_hash = ""
+        self.forum_poll_enabled = False
+
+    def clear_session(self) -> None:
+        """Logout: borra tokens y el id de reanudación en Redis."""
+        resume_hash = self._resume_id_hash
+        laim_shared_module.unwrap_handler(LaimSharedSessionState.clear_session)(self)
+        self._resume_id_hash = ""
+        self.forum_poll_enabled = False
+        if resume_hash:
+            session_resume.revoke_resume_hash(resume_hash)
+
+    def _open_relogin_in_place(self, message: str = "", *, remote_cleanup: bool = True) -> None:
+        """Pide de nuevo el login sin sacar al usuario de la página actual.
+
+        Con ``remote_cleanup=False`` no toca Redis: el bucle de fondo lo
+        borra después, fuera del lock.
+        """
         menu = self.active_menu
         forum_view = self.forum_admin_view
         self.login_preserve_place = True
         self.login_error = message or "Su sesión ha expirado. Inicie sesión para continuar."
         self.error_message = self.login_error
-        self.clear_session()
+        if remote_cleanup:
+            self.clear_session()
+        else:
+            self._clear_session_local()
         self.is_logged_in = False
         self.active_menu = menu
         self.forum_admin_view = forum_view
         self.login_modal_open = True
-        self._token_renewal_running = False
+        self._token_renewal_loop_id = ""
+        self._token_renewal_heartbeat = 0.0
 
-    def _handle_renewal_session_expired(self) -> None:
+    def _handle_renewal_session_expired(self, *, remote_cleanup: bool = True) -> None:
         """La sesión JWT terminó: el modal de login queda sobre la página actual."""
         self._open_relogin_in_place(
-            "Su sesión ha expirado. Inicie sesión para continuar."
+            "Su sesión ha expirado. Inicie sesión para continuar.",
+            remote_cleanup=remote_cleanup,
         )
 
-    def _run_token_renewal_iteration(self) -> bool:
-        """Ejecuta una iteración del loop de renovación.
+    def _renewal_snapshot(self) -> RenewalSnapshot:
+        """Copia (bajo el lock) de lo que necesita un paso de renovación."""
+        return RenewalSnapshot(
+            session_id=self.session_id,
+            access_token=self.access_token,
+            session_token=self.session_token,
+            access_expires_at=int(self.access_token_expires_at or 0),
+            session_expires_at=int(self.session_token_expires_at or 0),
+            last_activity=self.last_activity,
+            user_id=int(self.user_id or 0),
+            organization_id=int(self.organization_id or 0),
+            resume_hash=self._resume_id_hash,
+        )
+
+    def _apply_renewal_decision(
+        self, decision: RenewalDecision, snap: RenewalSnapshot
+    ) -> str:
+        """Aplica (bajo el lock) el resultado de un paso de renovación.
 
         Returns:
-            False si el loop debe detenerse.
+            El motivo para parar el bucle, o "" si sigue.
         """
-        if (
-            not self.is_logged_in
-            or not self.access_token
-            or not self.session_token
-        ):
-            self._token_renewal_running = False
-            return False
+        if not self.is_logged_in or self.session_id != snap.session_id:
+            return STOP_SESSION_CHANGED
+        if decision.outcome in (OUTCOME_RENEWED, OUTCOME_ADOPTED) and decision.tokens:
+            if self.session_token != snap.session_token:
+                # Alguien ya actualizó los tokens mientras tanto: ganan los suyos.
+                return ""
+            tokens = decision.tokens
+            self.access_token = tokens["access_token"]
+            self.session_token = tokens["session_token"]
+            self.access_token_expires_at = int(tokens["access_expires_at"])
+            self.session_token_expires_at = int(tokens["session_expires_at"])
+            self.last_activity = str(tokens.get("updated_at") or self.last_activity)
+            return ""
+        if decision.outcome == OUTCOME_TRANSIENT:
+            _session_logger.warning(
+                "[LAIM SESSION] renovación aplazada (fallo transitorio %s) sid=%s",
+                decision.detail,
+                _mask(snap.session_id),
+            )
+            return ""
+        if decision.outcome == OUTCOME_AUTH_REJECTED:
+            from laim_web.adapters.laim_api_client import MSG_SESSION_EXPIRED
 
-        self._load_tokens_from_redis()
-        check_result = self.check_token_expiration()
-
-        if check_result["session_expired"]:
-            self._handle_renewal_session_expired()
-            return False
-
-        if not check_result["needs_renewal"]:
-            return True
-
-        success = self.ensure_tokens_valid()
-        if success or not self.login_error:
-            return True
-
-        if "expirado" in self.login_error.lower():
-            self._token_renewal_running = False
-            return False
-
-        self.login_error = ""
-        return True
+            self._open_relogin_in_place(MSG_SESSION_EXPIRED, remote_cleanup=False)
+            return STOP_AUTH_REJECTED
+        if decision.outcome == OUTCOME_SESSION_EXPIRED:
+            self._handle_renewal_session_expired(remote_cleanup=False)
+            return STOP_SESSION_EXPIRED
+        return ""
 
     @rx.event(background=True)
-    async def auto_renew_tokens_loop(self) -> None:
-        """Renueva tokens y hace polling del foro cuando corresponde."""
+    async def auto_renew_tokens_loop(self) -> EventHandlerReturn:
+        """Renueva tokens y sondea foro/avisos mientras el cliente siga ahí.
+
+        Cada vuelta: lee bajo el lock, llama a Redis y al middleware sin
+        él (en un hilo) y escribe bajo el lock si la sesión no cambió.
+        Para si el cliente lleva 120 s sin socket, si la sesión caducó o
+        fue rechazada, o si otro bucle tomó el relevo.
+        """
         from laim_web.adapters.laim_api_client import laim_forum_get_poll_interval_seconds
 
+        loop_id = uuid.uuid4().hex
+        async with self:
+            if not self.is_logged_in or not self.session_token:
+                return
+            self._token_renewal_loop_id = loop_id
+            self._token_renewal_heartbeat = _wall_clock()
+            client_token = self.router.session.client_token
+        _session_logger.info(
+            "[LAIM SESSION] loop start name=renewal token=%s pid=%s",
+            _mask(client_token),
+            session_loops.worker_pid(),
+        )
+        tracker = ClientPresenceTracker()
+        reason = ""
+        cleanup: tuple[str, str] | None = None
         while True:
-            should_poll_tickets = False
             async with self:
-                if not self._run_token_renewal_iteration():
+                if self._token_renewal_loop_id != loop_id:
+                    reason = STOP_SUPERSEDED
                     break
-                if getattr(self, "forum_poll_enabled", False):
-                    try:
-                        self.forum_poll_tick()
-                    except Exception:
-                        pass
-                should_poll_tickets = bool(self.is_logged_in)
-            if should_poll_tickets:
-                yield LaimWebState.poll_ticket_notifications()
-                yield LaimWebState.poll_install_notifications()
+                if not self.is_logged_in or not self.session_token:
+                    reason = STOP_LOGGED_OUT
+                    break
+                self._token_renewal_heartbeat = _wall_clock()
+                snap = self._renewal_snapshot()
+                poll_forum = bool(self.forum_poll_enabled)
+            present = await _presence_probe(client_token)
+            if tracker.should_stop(present, _mono_clock()):
+                reason = STOP_CLIENT_GONE
+                break
+            decision = await asyncio.to_thread(
+                run_renewal_step, snap, now=int(_wall_clock())
+            )
+            async with self:
+                stop = self._apply_renewal_decision(decision, snap)
+            if stop:
+                reason = stop
+                if stop in (STOP_AUTH_REJECTED, STOP_SESSION_EXPIRED):
+                    cleanup = (snap.session_id, snap.resume_hash)
+                break
+            if present is not False:
+                if poll_forum:
+                    yield LaimWebState.forum_poll_tick_bg
+                yield LaimWebState.poll_ticket_notifications
+                yield LaimWebState.poll_install_notifications
+            interval = (
+                laim_forum_get_poll_interval_seconds() if poll_forum else RENEWAL_LOOP_INTERVAL
+            )
+            await _loop_sleep(interval)
+        if cleanup:
+            await asyncio.to_thread(_cleanup_remote_session, *cleanup)
+        async with self:
+            if self._token_renewal_loop_id == loop_id:
+                self._token_renewal_loop_id = ""
+                self._token_renewal_heartbeat = 0.0
+        _session_logger.info(
+            "[LAIM SESSION] loop stop name=renewal reason=%s token=%s",
+            reason,
+            _mask(client_token),
+        )
 
-            if getattr(self, "forum_poll_enabled", False):
-                await asyncio.sleep(laim_forum_get_poll_interval_seconds())
-            else:
-                await asyncio.sleep(60)
+    # ------------------------------------------------------------------
+    # Reanudación de sesión (cookie __Host-laim_resume, con consentimiento)
+    # ------------------------------------------------------------------
 
+    def _resume_profile(self) -> dict[str, Any]:
+        return {
+            "user_id": int(self.user_id or 0),
+            "organization_id": int(self.organization_id or 0),
+            "identity_type_id": int(self.identity_type_id or 0),
+            "user_name": self.user_name,
+            "user_email": self.user_email,
+            "user_mobile": self.user_mobile,
+        }
+
+    @rx.event(background=True)
+    async def resume_consent_checked(self, consent: str) -> EventHandlerReturn:
+        """Tras el login: solo con «accepted» se crea el id y se pide la cookie."""
+        if str(consent or "") != session_resume.CONSENT_ACCEPTED:
+            return
+        async with self:
+            if not self.is_logged_in or not self.session_id:
+                return
+            session_id = self.session_id
+            old_hash = self._resume_id_hash
+            profile = self._resume_profile()
+            expires_at = int(self.session_token_expires_at or 0)
+            user_agent = self.router.headers.user_agent
+        if old_hash:
+            await asyncio.to_thread(session_resume.revoke_resume_hash, old_hash)
+        try:
+            _rid, new_hash, nonce = await asyncio.to_thread(
+                session_resume.store_resume,
+                session_id,
+                user_agent,
+                profile,
+                expires_at,
+                _wall_clock(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            _session_logger.warning(
+                "[LAIM SESSION] resume no creado: %s", type(exc).__name__
+            )
+            return
+        async with self:
+            still_same = self.session_id == session_id and self.is_logged_in
+            if still_same:
+                self._resume_id_hash = new_hash
+        if not still_same:
+            await asyncio.to_thread(session_resume.revoke_resume_hash, new_hash)
+            return
+        yield rx.call_script(session_resume.set_cookie_script(nonce))
+
+    @rx.event(background=True)
+    async def resume_session_bg(self) -> EventHandlerReturn:
+        """Recupera la sesión desde la cookie de reanudación (token nuevo de Reflex)."""
+        async with self:
+            if self.is_logged_in:
+                return
+            resume_id = session_resume.resume_id_from_cookie_header(
+                self.router.headers.cookie
+            )
+            user_agent = self.router.headers.user_agent
+            client_token = self.router.session.client_token
+        if not resume_id:
+            return
+        result = await asyncio.to_thread(
+            session_resume.attempt_resume, resume_id, user_agent, _wall_clock()
+        )
+        if not result.ok:
+            _session_logger.info(
+                "[LAIM SESSION] resume rejected reason=%s token=%s",
+                result.reason,
+                _mask(client_token),
+            )
+            if not result.transient:
+                # Cookie inválida: que el servidor la caduque.
+                yield rx.call_script(session_resume.clear_cookie_script())
+            return
+        events: list[Any] = []
+        raced = False
+        async with self:
+            raced = bool(self.is_logged_in)
+        if raced:
+            # Otra vía ya inició sesión en esta pestaña: el id nuevo sobra.
+            await asyncio.to_thread(session_resume.revoke_resume_hash, result.new_hash)
+            return
+        async with self:
+            if self.is_logged_in:
+                return
+            profile = result.profile
+            tokens = result.tokens
+            self.load_user_data(
+                user_id=int(profile.get("user_id") or 0),
+                organization_id=int(profile.get("organization_id") or 0),
+                identity_type_id=int(profile.get("identity_type_id") or 0),
+                user_name=str(profile.get("user_name") or ""),
+                user_email=str(profile.get("user_email") or ""),
+                user_mobile=str(profile.get("user_mobile") or ""),
+                access_token=tokens["access_token"],
+                session_token=tokens["session_token"],
+                permissions=result.permissions,
+                access_expires_at=int(tokens["access_expires_at"]),
+                session_expires_at=int(tokens["session_expires_at"]),
+                session_id=result.session_id,
+                persist=False,
+            )
+            self.last_activity = str(tokens.get("updated_at") or self.last_activity)
+            self._resume_id_hash = result.new_hash
+            self.login_modal_open = False
+            self.login_preserve_place = False
+            self._sync_menu_for_session()
+            events.extend(self._loop_start_events(_wall_clock()))
+            events.append(LaimWebState.record_auditoria_seccion_bg(self.active_menu))
+        _session_logger.info(
+            "[LAIM SESSION] resume ok token=%s sid=%s",
+            _mask(client_token),
+            _mask(result.session_id),
+        )
+        if result.nonce:
+            events.append(rx.call_script(session_resume.set_cookie_script(result.nonce)))
+        for item in events:
+            yield item
 
     def _mask_serial(self, serial: str) -> str:
         parts = [p for p in str(serial or "").split("-") if p]

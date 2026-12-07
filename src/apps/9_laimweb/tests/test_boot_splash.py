@@ -17,7 +17,7 @@ def test_boot_splash_uses_the_laim_preparing_copy() -> None:
     assert "}, 12000);" not in splash
     assert ".crt-shell" in splash
     assert "rx.el.script(BOOT_INLINE)" in splash
-    assert "head_components=boot_head_components()" in app
+    assert "head_components=[*boot_head_components()" in app
     assert "flex-direction:column" in splash
     assert "laim-boot-card" in splash
     assert 'role="progressbar"' in splash

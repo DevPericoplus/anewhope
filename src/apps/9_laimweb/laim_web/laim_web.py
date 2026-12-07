@@ -8,6 +8,8 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 
+from laim_web import session_resume, ws_observability
+from laim_web.cookie_consent import cookie_consent_head_component
 from laim_web.forum_image_cache import fetch_forum_image
 from laim_web.laim_state import LaimWebState
 from laim_web.product_cache import FetchedArtifact, ProductCacheError
@@ -95,13 +97,20 @@ if not std_logging.getLogger().handlers:
     _activity_handler.setFormatter(_console_formatter)
     _root_logger.addHandler(_activity_handler)
 
+# [LAIM WS] connect/disconnect/new_token y límite de avisos repetitivos.
+ws_observability.install()
+
 app = rx.App(
     stylesheets=["/crt/crt_base.css", "/crt/crt_theme_green.css"],
     theme=rx.theme(
         appearance="dark",
     ),
-    head_components=boot_head_components(),
+    # Aviso de cookies en todas las páginas (ids fijos: laim_qa los usa).
+    head_components=[*boot_head_components(), cookie_consent_head_component()],
 )
+
+# Cookie de reanudación: solo el servidor la fija (HttpOnly) y la caduca.
+session_resume.register_routes(app)
 
 
 async def _forum_image_proxy(request: Request) -> Response:

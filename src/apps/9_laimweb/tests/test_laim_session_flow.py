@@ -16,11 +16,14 @@ def test_handle_logout_redirects_and_resets_menu() -> None:
     source_path = laimweb_root / "laim_web" / "laim_state.py"
     source = source_path.read_text(encoding="utf-8")
 
-    assert "return rx.redirect(\"/\")" in source
-    assert 'self.active_menu = "inicio"' in source
-    assert 'self._load_static_page("inicio")' in source
-    assert "self.is_logged_in = False" in source
-    assert "self._token_renewal_running = False" in source
+    logout = source.split("def handle_logout", 1)[1].split("\n    def ", 1)[0]
+    assert 'rx.redirect("/")' in logout
+    assert "session_resume.clear_cookie_script()" in logout
+    assert 'self.active_menu = "inicio"' in logout
+    assert 'self._load_static_page("inicio")' in logout
+    assert "self.is_logged_in = False" in logout
+    assert 'self._token_renewal_loop_id = ""' in logout
+    assert "self.forum_poll_enabled = False" in logout
 
 
 def test_sync_menu_for_session_defaults() -> None:
