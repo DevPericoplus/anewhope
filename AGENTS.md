@@ -10866,6 +10866,106 @@ administrador puede dar de baja cuentas de usuario.
   están en `laim_web/account_closure.py` y son el contrato de la prueba de
   laim_qa: no cambiarlos sin cambiarla.
 
+#### 34.10.3. Sesión resistente a cortes, aviso de cookies y reanudación (2026-12-07)
+
+**Por qué.** El login de laimweb vive solo en el estado de Reflex ligado al
+token de la pestaña (sessionStorage). Reflex 0.8.25
+(`reflex/utils/token_manager.py`, `RedisTokenManager.link_token_to_sid`) da
+un **token nuevo** si al reconectar sigue en Redis el registro del socket
+viejo (dura hasta que el servidor detecta la desconexión): estado vacío y el
+usuario parece desconectado. Además, cualquier fallo de la renovación
+(un 502, un timeout) abría el login, y los bucles de fondo seguían vivos sin
+cliente y llamaban a la red con el lock del estado («Lock held too long»).
+
+**Renovación** (`laim_web/session_renewal.py`, `laim_api_client.py`):
+- `classify_failure`: `auth_rejected` = 401/403 o el 401/403 del backend core
+  que el middleware envuelve en 502 («Error del backend core: 401»);
+  `transient` = red, timeout, 429 y 5xx. **Prohibido** volver a cerrar la
+  sesión por un fallo transitorio.
+- GET y `/laim/refresh-token` se reintentan 3 veces (0,5/1/2 s + jitter de
+  hasta un 25 %; `_retry_sleep`/`_retry_jitter` inyectables). Un POST que no
+  es la renovación no se reintenta.
+- Solo `auth_rejected` o la sesión caducada abren el login. Ante un 401 se
+  relee `laim:session_tokens:<session_id>` (otra pestaña pudo rotar el
+  token); si Redis no responde, es transitorio.
+
+**Bucles** (`laim_web/session_loops.py`): `auto_renew_tokens_loop` y
+`auditoria_heartbeat_loop` llevan latido (`_token_renewal_heartbeat`,
+`_auditoria_heartbeat_at`) e id (`*_loop_id`). `on_page_load` relanza un bucle
+cuyo latido tiene más de dos intervalos; el nuevo cambia el id y el viejo
+sale (`superseded`). Paran si falta el registro de socket de Reflex
+(`token_manager_socket_record_<client_token>`) durante 120 s
+(`client_gone`), si la sesión caduca (`session_expired`) o es rechazada
+(`auth_rejected`). **Nunca** volver a booleanos `*_running` en el estado:
+sobreviven en Redis a un reinicio del worker. Si se sube Reflex, revisar
+`PINNED_REFLEX_VERSION` y `test_session_loops.py`.
+
+**Sin red bajo el lock.** Patrón obligatorio en eventos de fondo: leer bajo
+`async with self`, llamar fuera (`asyncio.to_thread`) y escribir bajo
+`async with self` solo si `session_id` no cambió. Para los cargadores del foro
+existe `_run_detached(método)`: ejecuta el método sobre una copia del estado
+en un hilo y vuelve a escribir solo los campos que cambió y que nadie tocó
+entre medias. `set_menu`, `on_page_load` y `forum_on_page_load` no hacen red:
+devuelven eventos de fondo (`record_auditoria_seccion_bg`,
+`load_config_foro_bg`, `forum_load_catalog_bg`, `forum_page_extras_bg`).
+
+**Foro.** `forum_poll_enabled` solo es True en `/foro`; `set_menu`, la
+portada, `/config-foro` y el logout lo apagan. El sondeo lo hace el bucle de
+renovación (`forum_poll_tick_bg`); `forum_poll_loop` ya no existe.
+`laim_forum_poll_interval_seconds: "15"` en todos los `env.yaml`.
+
+**Redis de la sesión** (`reflex_shared/laim_shared_session_state.py`, solo lo
+usa laimweb): `ConnectionPool` único, reintentos 50/200/500 ms ante
+`ConnectionError`/`TimeoutError`, `LaimRedisUnavailable` si no responde.
+Una lectura fallida **nunca** es «sin sesión». `clear_session` es un
+EventHandler de Reflex: llamarlo con `super()` solo crea un EventSpec; se usa
+`unwrap_handler(Clase.clear_session)(self)`.
+
+**Aviso de cookies** (`laim_web/cookie_consent.py`, decisión del usuario
+2026-12-07: «poner el formulario clásico para solicitar al usuario el
+almacenamiento de las cookies y disponer de su permiso… aplicar las medidas de
+protección básicas para evitar que puedan ser utilizadas por atacantes»):
+script en el `<head>` de todas las páginas. Ids **fijos** (laim_qa):
+`#cookie-consent-banner`, `#cookie-consent-accept` «Aceptar»,
+`#cookie-consent-reject` «Rechazar»; `#cookie-consent-open` («Cookies» en el
+pie) lo reabre. La elección va 12 meses en `laim_cookie_consent`. Rechazar =
+sin cookie de reanudación (y se caduca la previa); la web funciona como antes.
+
+**Reanudación** (`laim_web/session_resume.py`). Modelo de amenazas: robo de
+la cookie (XSS, red, otro equipo), reutilización, sesión ya cerrada o
+revocada, lectura de Redis. Protecciones:
+- la cookie `__Host-laim_resume` solo lleva un id aleatorio de 256 bits,
+  **nunca** el JWT; `HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/`, sin
+  `Domain` (prefijo `__Host-`);
+- solo la fija el servidor, `POST /api/laim-session/resume-cookie`, con un
+  nonce de un solo uso (60 s, `GETDEL`), del mismo origen
+  (`Sec-Fetch-Site`/`Origin`), con `laim_cookie_consent=accepted` y el mismo
+  User-Agent; `POST /api/laim-session/resume-cookie/clear` la caduca y
+  revoca. nginx ya envía `/api/` al backend de laimweb;
+- Redis guarda `laim:resume:<sha256(id)>` → `{session_id, ua_hash,
+  created_at, profile}`; el nonce guarda el id enmascarado con una clave que
+  sale del propio nonce: el id en claro nunca está en Redis;
+- ligado al hash del User-Agent: otro navegador → rechazo y revocación;
+- TTL = vida restante de la sesión, renovado con los tokens; revocado en
+  logout y en `clear_session`;
+- al usarlo: se validan los tokens contra el middleware (renovación), se
+  restaura la sesión y **se rota** el id (el usado se borra, nueva cookie con
+  nuevo nonce). Inválido, caducado o revocado → anónimo y se borra la clave.
+- Solo con consentimiento: tras el login, `READ_CONSENT_SCRIPT` →
+  `resume_consent_checked`; sin «accepted» no se crea nada.
+- Logs: `[LAIM SESSION] hydrate|resume ok|resume rejected reason=… token=<8>`,
+  `loop start|stop reason=…`, `[LAIM WS] connect|disconnect|new_token`.
+  **Nunca** un token, id o nonce entero en un log.
+
+**Observabilidad** (`laim_web/ws_observability.py`): envuelve
+`EventNamespace.on_connect/on_disconnect` y `link_token_to_sid`; limita
+«Redis token owner not found» y «lost and found» a uno por minuto y token
+(`ReflexWarningRateLimitFilter`, con contador de omitidos).
+
+**Ping de Socket.IO**: el entrypoint fija `REFLEX_SOCKET_INTERVAL=15` y
+`REFLEX_SOCKET_TIMEOUT=30` si el compose no los da (un socket muerto se
+detecta en ≤ 45 s).
+
 ### 34.11. Entorno Virtual Dedicado
 
 | Variable | Valor |
