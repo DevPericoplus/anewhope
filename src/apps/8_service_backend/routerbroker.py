@@ -41,6 +41,9 @@ MSG_LAIM_ACCOUNT_LOCKED = (
     "Cuenta bloqueada por seguridad tras demasiados intentos fallidos"
 )
 MSG_LAIM_USER_DISABLED = "El usuario no está habilitado"
+MSG_LAIM_ACCOUNT_CLOSED = (
+    "Esta cuenta está dada de baja. Si quieres recuperarla, contacta con soporte."
+)
 
 
 def _laim_login_user_message(detail: str) -> str:
@@ -53,6 +56,8 @@ def _laim_login_user_message(detail: str) -> str:
     lowered = detail.lower()
     if "bloqueada por seguridad" in lowered:
         return MSG_LAIM_ACCOUNT_LOCKED
+    if "dada de baja" in lowered:
+        return MSG_LAIM_ACCOUNT_CLOSED
     if "no está habilitado" in lowered or "no esta habilitado" in lowered:
         return MSG_LAIM_USER_DISABLED
     if " 400 - " in detail and "credenciales" in lowered:
@@ -64,7 +69,7 @@ def laim_login_http_status(message: str) -> int:
     """Código HTTP del broker para cada mensaje de `_laim_login_user_message`."""
     if message == MSG_LAIM_INVALID_CREDENTIALS:
         return 400
-    if message in (MSG_LAIM_ACCOUNT_LOCKED, MSG_LAIM_USER_DISABLED):
+    if message in (MSG_LAIM_ACCOUNT_LOCKED, MSG_LAIM_USER_DISABLED, MSG_LAIM_ACCOUNT_CLOSED):
         return 403
     return 502
 
@@ -2366,6 +2371,19 @@ class BrokerBackendRouter:
             return self._core_client.laim_logout()
         except CoreBackendCommunicationError as exc:
             raise BrokerBusinessError(f"Error en logout LAIM: {exc}") from exc
+
+    def laim_account_deactivate(
+        self,
+        payload: dict[str, Any],
+        extra_headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Baja lógica de la cuenta de la sesión via Backend Core."""
+        try:
+            return self._core_client.laim_account_deactivate(
+                payload, extra_headers=extra_headers
+            )
+        except CoreBackendCommunicationError as exc:
+            raise BrokerBusinessError(f"Error dando de baja la cuenta LAIM: {exc}") from exc
 
     def laim_refresh_token(self) -> dict[str, Any]:
         """Renueva tokens LAIM."""

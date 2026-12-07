@@ -337,9 +337,12 @@ def forgot_modal() -> rx.Component:
 
 
 def auth_modals() -> rx.Component:
-    """Contenedor de modales de autenticación."""
+    """Contenedor de modales de autenticación (y de la baja de la cuenta)."""
+    from laim_web.components.account_closure import account_closure_modals
+
     return rx.fragment(
         login_modal(),
         register_modal(),
         forgot_modal(),
+        account_closure_modals(),
     )

@@ -6,6 +6,12 @@ from typing import Any
 
 import reflex as rx
 
+from laim_web.account_closure import (
+    account_text,
+    apply_admin_deactivation,
+    deactivate_by_admin,
+    self_deactivation_outcome,
+)
 from laim_web.config_ops import (
     portal_environment_name,
     support_admin_call,
@@ -57,6 +63,17 @@ class LaimConfigMixin(rx.State, mixin=True):
     cfg_status_user_id: int = 0
     cfg_status_user_name: str = ""
     cfg_status_blocked: bool = False
+    # Baja lógica (active = 0): nombre con el que se abrió la ficha, no el del input.
+    cfg_user_loaded_name: str = ""
+    cfg_deactivate_open: bool = False
+    cfg_deactivate_user_id: int = 0
+    cfg_deactivate_user_name: str = ""
+    cfg_deactivate_question: str = ""
+    self_close_open: bool = False
+    self_close_password: str = ""
+    self_close_error: str = ""
+    self_close_loading: bool = False
+    account_closed_notice: str = ""
     cfg_registro_open: bool = False
     cfg_registro_loading: bool = False
     cfg_registro_error: str = ""
@@ -109,6 +126,7 @@ class LaimConfigMixin(rx.State, mixin=True):
         self.cfg_user_email = account["user_email"]
         self.cfg_user_mobile = account["user_mobile"]
         self.cfg_user_full_name = account["full_name"]
+        self.cfg_user_loaded_name = account["user_name"]
 
     @config_event
     def close_cfg_users(self):
@@ -322,6 +340,95 @@ class LaimConfigMixin(rx.State, mixin=True):
                 result.get("message")
                 or ("La cuenta queda bloqueada." if desired else "La cuenta queda activa.")
             )
+
+    @config_event
+    def ask_cfg_user_deactivate(self):
+        """Confirmación de la baja de la cuenta abierta en la ficha."""
+        self.cfg_deactivate_user_id = int(self.cfg_user_id)
+        self.cfg_deactivate_user_name = self.cfg_user_loaded_name
+        self.cfg_deactivate_question = account_text(
+            "admin_question", user=self.cfg_user_loaded_name
+        )
+        self.cfg_users_error = ""
+        self.cfg_deactivate_open = True
+
+    @config_event
+    def cancel_cfg_user_deactivate(self):
+        self.cfg_deactivate_open = False
+
+    @config_background_event
+    async def confirm_cfg_user_deactivate(self):
+        """Baja lógica. La fila solo sale del listado si el remoto confirma."""
+        async with self:
+            self.cfg_deactivate_open = False
+            self.cfg_users_loading = True
+            self.cfg_users_error = ""
+            self.cfg_users_notice = ""
+            identity = int(self.identity_type_id or 0)
+            target = int(self.cfg_deactivate_user_id)
+            target_name = self.cfg_deactivate_user_name
+            session_user_id = int(self.user_id or 0)
+            session_user_name = str(self.user_name or "")
+            previous = list(self.cfg_users)
+        result = deactivate_by_admin(identity, target, session_user_id, session_user_name)
+        async with self:
+            self.cfg_users_loading = False
+            rows, notice, error = apply_admin_deactivation(previous, target, target_name, result)
+            self.cfg_users = rows
+            self.cfg_users_notice = notice
+            self.cfg_users_error = error
+            if not error:
+                self.cfg_user_open = False
+                self.cfg_password_open = False
+
+    @config_event
+    def open_self_close(self):
+        self.self_close_password = ""
+        self.self_close_error = ""
+        self.self_close_open = True
+
+    @config_event
+    def cancel_self_close(self):
+        self.self_close_open = False
+        self.self_close_password = ""
+        self.self_close_error = ""
+
+    @config_event
+    def set_self_close_password(self, value: str):
+        self.self_close_password = value
+
+    @config_event
+    def dismiss_account_closed_notice(self):
+        self.account_closed_notice = ""
+
+    @config_event
+    def submit_self_close(self, form_data: dict):
+        """Baja de la propia cuenta. Si se hace, se cierra la sesión local.
+
+        backend_core ya revocó las sesiones: no se llama al logout remoto.
+        """
+        from laim_web.adapters.laim_api_client import laim_deactivate_own_account
+
+        password = str(form_data.get("password", self.self_close_password) or "")
+        if not password:
+            self.self_close_error = account_text("password_required")
+            return None
+        self.self_close_loading = True
+        self.self_close_error = ""
+        result = laim_deactivate_own_account(password, self.access_token, self.session_token)
+        self.self_close_loading = False
+        done, message = self_deactivation_outcome(result)
+        self.self_close_password = ""
+        if not done:
+            self.self_close_error = message
+            return None
+        self.self_close_open = False
+        self.account_closed_notice = message
+        self.access_token = ""
+        self.session_token = ""
+        from laim_web.laim_state import LaimWebState
+
+        return LaimWebState.handle_logout
 
     async def _load_cfg_registro_body(self):
         async with self:

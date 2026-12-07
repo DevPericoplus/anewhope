@@ -1580,6 +1580,22 @@ class CoreBackendClient:
         """Renueva tokens LAIM."""
         return dict(self._request("POST", "/laim/refresh-token") or {})
 
+    def laim_account_deactivate(
+        self,
+        payload: dict[str, Any],
+        extra_headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Baja lógica de la cuenta de la sesión (JWT de laimweb)."""
+        return dict(
+            self._request(
+                "POST",
+                "/laim/auth/deactivate",
+                payload=payload,
+                extra_headers=extra_headers,
+            )
+            or {}
+        )
+
     def laim_session_permissions(self, identity_type_id: int) -> dict[str, Any]:
         """Obtiene permisos de sesión LAIM."""
         return dict(

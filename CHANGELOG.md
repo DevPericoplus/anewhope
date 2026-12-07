@@ -1,5 +1,28 @@
 # Changelog
 
+## [Sin liberar]
+
+### Añadido
+
+- **Baja de cuentas de laimweb, siempre lógica** (laim_qa D00871559da39). Cada
+  usuario puede darse de baja desde el panel «Sesión activa» («Darme de baja»,
+  pide la contraseña actual) y un administrador puede dar de baja cuentas de
+  usuario desde Configuración › General › Usuarios («Dar de baja» en la ficha,
+  con confirmación). La baja es `laim_users.active = 0` con `deactivated_at` y
+  `deactivated_by`: no se borra ni se anonimiza ningún dato. Revoca sus
+  sesiones y enlaces de recuperación; el login con la clave correcta responde
+  «Esta cuenta está dada de baja. Si quieres recuperarla, contacta con
+  soporte.» (con una errónea, lo de siempre); ni la recuperación de
+  contraseña ni el cambio de clave o de estado del operador la reactivan; el
+  listado de administración ya no la muestra. Rutas nuevas
+  `POST /laim/support/users/{id}/deactivate` (support_ops) y
+  `POST /laim/auth/deactivate` (sesión), en backend_core, broker, middleware y
+  laimweb. Migración `036_laim_users_deactivation.sql` (columnas y evento
+  `account_deactivated` de `laim_auth_logs`). `AGENTS.md` § 34.10.2.
+  `versions.yml` (capa compartida → todas las apps Python): backend_core
+  0.8.37, broker 0.8.15, middleware 0.8.19, laimweb 0.12.73, frontend 0.8.31,
+  backoffice 0.8.14, backend_ia 0.8.7, laim_forum 0.7.23.
+
 ## [2026-11-17] - Login de laimweb: bloqueo tras 5 claves erróneas y mensajes honestos
 
 **Por qué:** en pre, `laimone` veía «Credenciales no válidas» una y otra vez

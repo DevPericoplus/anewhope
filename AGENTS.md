@@ -10821,7 +10821,8 @@ from src.2_shared_application.services.laim_model_service import Laim_ModelServi
   |------|-----------|---------------------|---------|
   | Clave o usuario | `Usuario o credenciales inválidas` | 400 `Credenciales no válidas` | `Credenciales no válidas` |
   | Bloqueo por intentos | `Cuenta bloqueada por seguridad…` | 403, igual | pide el desbloqueo en menú «Contacto» (botón «Contactar») |
-  | Bloqueo manual / inactivo | `El usuario no está habilitado` | 403 | `…Contacta con soporte.` |
+  | Bloqueo manual | `El usuario no está habilitado` | 403 | `…Contacta con soporte.` |
+  | Cuenta dada de baja (clave correcta) | `Esta cuenta está dada de baja. Si quieres recuperarla, contacta con soporte.` | 403, igual | igual |
   | Red, 5xx, 422, sesión | — | 502 `No se pudo iniciar sesión. Inténtelo más tarde.` | igual |
   | Campo vacío | — | — | `Introduzca su usuario…` sin llamar al middleware |
 - **Prohibido** volver a clasificar por `"400" in detail`: escondía bloqueos y
@@ -10829,6 +10830,41 @@ from src.2_shared_application.services.laim_model_service import Laim_ModelServi
 - El modal es un `rx.form` (`on_submit=handle_login_submit`, `name`
   `username`/`password`, `autoComplete`): envía lo que hay en los campos
   aunque el autorrelleno no dispare `on_change`; Enter envía.
+
+#### 34.10.2. Baja de cuentas de laimweb: siempre lógica (2026-12-07)
+
+Defecto de laim_qa D00871559da39 («LAIM Web no permite dar de baja una
+cuenta»). Decisión del usuario: cada usuario puede darse de baja y cualquier
+administrador puede dar de baja cuentas de usuario.
+
+- **Baja = `laim_users.active = 0`** con `deactivated_at` y `deactivated_by`
+  (`self` o el `user_name` del administrador; `soporte` si llega sin nombre).
+  Migración `036_laim_users_deactivation.sql`, que también añade el evento
+  `account_deactivated` a `laim_auth_logs`. `blocked` es otra cosa y la baja
+  no lo toca.
+- **Nunca borrado físico ni anonimización**: ni `DELETE`, ni vaciar o
+  enmascarar columnas de `laim_users`, `laim_user_contact_info`, tickets,
+  foro o logs. Los datos se conservan y siguen siendo únicos: el alta con el
+  mismo usuario o e-mail sigue rechazada. No hay «recuperar» todavía.
+- **Efectos**: se revocan sus sesiones (`laim_sessions.status = 'revoked'`) y
+  sus enlaces de recuperación pendientes. Login con la clave correcta →
+  `Esta cuenta está dada de baja…`; con una errónea, `Credenciales no
+  válidas` (y ese fallo no cuenta para el bloqueo de 5 intentos). Ni
+  «Olvidé mi contraseña» (la petición sigue siendo genérica; un enlace
+  anterior a la baja se rechaza con el mismo mensaje) ni el cambio de clave
+  o de estado del operador la reactivan. El listado y el detalle de
+  `/laim/support/users` no la muestran (detalle → 404).
+- **Rutas**: `POST /laim/support/users/{id}/deactivate` (support_ops,
+  `LaimUsersOpsService.deactivate_user`; rechaza la cuenta de quien la pide,
+  identidades 1/2 y cuentas ya de baja; un rechazo vuelve `success: false`,
+  no encontrada → 404) y `POST /laim/auth/deactivate` (sesión de laimweb,
+  pide la contraseña actual; `LaimAuthService.deactivate_self`). Las dos van
+  7 → 8 → 3; laimweb publica además `/api/support/users/{id}/deactivate`
+  para laim_maintenance.
+- **laimweb**: «Dar de baja» en la ficha de Configuración › General ›
+  Usuarios y «Darme de baja» en el panel «Sesión activa». Los textos (es/en)
+  están en `laim_web/account_closure.py` y son el contrato de la prueba de
+  laim_qa: no cambiarlos sin cambiarla.
 
 ### 34.11. Entorno Virtual Dedicado
 

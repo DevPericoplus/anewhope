@@ -227,6 +227,45 @@ class LaimUserRepository:
                 {"blocked": 1 if blocked else 0, "user_name": user_name},
             )
 
+    def deactivate_user(self, user_id: int, deactivated_by: str) -> bool:
+        """Baja lógica: ``active = 0`` con fecha y autor. Nunca borra nada.
+
+        Solo cambia una cuenta activa; devuelve False si ya estaba de baja o
+        no existe. Los datos de la cuenta (contacto, tickets, foro, logs)
+        no se tocan: la baja no es un borrado ni una anonimización.
+        """
+        with self._engine.begin() as conn:
+            result = conn.execute(
+                text(
+                    """
+                    UPDATE laim_users
+                    SET active = 0,
+                        deactivated_at = CURRENT_TIMESTAMP,
+                        deactivated_by = :deactivated_by
+                    WHERE user_id = :user_id
+                      AND COALESCE(active, 1) = 1
+                    """
+                ),
+                {"user_id": user_id, "deactivated_by": deactivated_by},
+            )
+        return int(result.rowcount or 0) == 1
+
+    def revoke_user_sessions(self, user_id: int) -> int:
+        """Revoca todas las sesiones activas de la cuenta (laim_sessions)."""
+        with self._engine.begin() as conn:
+            result = conn.execute(
+                text(
+                    """
+                    UPDATE laim_sessions
+                    SET status = 'revoked'
+                    WHERE user_id = :user_id
+                      AND status = 'active'
+                    """
+                ),
+                {"user_id": user_id},
+            )
+        return int(result.rowcount or 0)
+
     def count_failed_password_attempts(self, user_name: str) -> int:
         """Fallos de contraseña seguidos desde el último reinicio del contador.
 
@@ -333,7 +372,10 @@ class LaimUserRepository:
             )
 
     def list_portal_users(self, query: str = "") -> list[dict[str, Any]]:
-        """Listado operador: id, nombre, email, móvil y bloqueo. Sin contraseña."""
+        """Listado operador: id, nombre, email, móvil y bloqueo. Sin contraseña.
+
+        Las cuentas dadas de baja (``active = 0``) no salen.
+        """
         needle = (query or "").strip()
         like = f"%{needle.lower()}%"
         sql = """
@@ -341,12 +383,13 @@ class LaimUserRepository:
                    u.blocked, c.first_name, c.sur_name
             FROM laim_users u
             LEFT JOIN laim_user_contact_info c ON c.user_id = u.user_id
+            WHERE COALESCE(u.active, 1) = 1
         """
         params: dict[str, Any] = {}
         if needle:
             sql += """
-            WHERE LOWER(u.user_name) LIKE :like
-               OR LOWER(u.user_email) LIKE :like
+              AND (LOWER(u.user_name) LIKE :like
+                   OR LOWER(u.user_email) LIKE :like)
             """
             params["like"] = like
         sql += " ORDER BY u.user_id ASC"
@@ -355,7 +398,7 @@ class LaimUserRepository:
         return [self._row_to_portal_account(dict(row)) for row in rows]
 
     def get_portal_account(self, user_id: int) -> dict[str, Any] | None:
-        """Detalle operador (campos del alta, sin contraseña)."""
+        """Detalle operador (campos del alta, sin contraseña). None si es baja."""
         if user_id <= 0:
             return None
         with self._engine.connect() as conn:
@@ -367,6 +410,7 @@ class LaimUserRepository:
                     FROM laim_users u
                     LEFT JOIN laim_user_contact_info c ON c.user_id = u.user_id
                     WHERE u.user_id = :user_id
+                      AND COALESCE(u.active, 1) = 1
                     LIMIT 1
                     """
                 ),
