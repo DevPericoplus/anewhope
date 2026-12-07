@@ -2632,10 +2632,12 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
             )
             return
         async with self:
-            if self.session_id != session_id or not self.is_logged_in:
-                await asyncio.to_thread(session_resume.revoke_resume_hash, new_hash)
-                return
-            self._resume_id_hash = new_hash
+            still_same = self.session_id == session_id and self.is_logged_in
+            if still_same:
+                self._resume_id_hash = new_hash
+        if not still_same:
+            await asyncio.to_thread(session_resume.revoke_resume_hash, new_hash)
+            return
         yield rx.call_script(session_resume.set_cookie_script(nonce))
 
     @rx.event(background=True)
@@ -2665,9 +2667,15 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
                 yield rx.call_script(session_resume.clear_cookie_script())
             return
         events: list[Any] = []
+        raced = False
+        async with self:
+            raced = bool(self.is_logged_in)
+        if raced:
+            # Otra vía ya inició sesión en esta pestaña: el id nuevo sobra.
+            await asyncio.to_thread(session_resume.revoke_resume_hash, result.new_hash)
+            return
         async with self:
             if self.is_logged_in:
-                await asyncio.to_thread(session_resume.revoke_resume_hash, result.new_hash)
                 return
             profile = result.profile
             tokens = result.tokens
