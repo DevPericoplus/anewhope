@@ -4,6 +4,19 @@
 
 ### Corregido
 
+- **laimweb 0.13.2: el foro vuelve a cargar y Configuración no bloquea el proceso** (silicon
+  2026-12-07, laim_qa LAIMWEB User access paso 20 y Configuration paso 3). En un evento en
+  segundo plano Reflex pasa un `StateProxy`: `_run_detached` llamaba a
+  `type(self)._run_detached_sync` y fallaba con `AttributeError`, así que el catálogo del
+  foro, el avatar, los avisos, Configuración › Foro y el sondeo no cargaban nunca (los tests
+  llamaban al estado directo). Ahora usa `self._run_detached_sync` y el aviso lleva la traza
+  (`test_background_state_proxy.py`, con un `StateProxy` real). Además, las nueve llamadas de
+  soporte de Configuración (`support_admin_call`) van por `asyncio.to_thread`: eran HTTP
+  síncrono dentro de eventos asíncronos y, con el ping de Socket.IO a 15/30 s, un backend
+  lento podía cortar el websocket (`test_config_support_calls_off_loop.py`). Reproducido en
+  local con Redis, granian (4 procesos) y Chromium: 0.13.1 deja el foro vacío, 0.12.73 y la
+  corrección lo cargan en 0,2 s.
+
 - **Ids del foro con el mismo texto que su padre** (migración 037, usuario
   2026-12-07, todos los entornos). La 017 sembró la categoría `general` y sus
   subcategorías «Presentaciones» y «Debate» con `categoria_id = 'general'`; la

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import reflex as rx
@@ -169,7 +170,7 @@ class LaimConfigMixin(rx.State, mixin=True):
             self.cfg_users_error = ""
             identity = int(self.identity_type_id or 0)
             query = self.cfg_users_query
-        result = support_admin_call(identity, "GET", users_list_path(query))
+        result = await asyncio.to_thread(support_admin_call, identity, "GET", users_list_path(query))
         async with self:
             self.cfg_users_loading = False
             if not result.get("success"):
@@ -214,7 +215,7 @@ class LaimConfigMixin(rx.State, mixin=True):
             self.cfg_users_notice = ""
             identity = int(self.identity_type_id or 0)
             target = int(user_id)
-        result = support_admin_call(identity, "GET", f"/laim/support/users/{target}")
+        result = await asyncio.to_thread(support_admin_call, identity, "GET", f"/laim/support/users/{target}")
         async with self:
             self.cfg_users_loading = False
             if not result.get("success") or not result.get("item"):
@@ -239,7 +240,7 @@ class LaimConfigMixin(rx.State, mixin=True):
                 "user_mobile": self.cfg_user_mobile.strip(),
                 "full_name": self.cfg_user_full_name.strip(),
             }
-        result = support_admin_call(identity, "PATCH", f"/laim/support/users/{user_id}", payload)
+        result = await asyncio.to_thread(support_admin_call, identity, "PATCH", f"/laim/support/users/{user_id}", payload)
         async with self:
             self.cfg_users_loading = False
             if not result.get("success") or not result.get("item"):
@@ -249,7 +250,7 @@ class LaimConfigMixin(rx.State, mixin=True):
             self.cfg_users_notice = "Cambios guardados."
             identity = int(self.identity_type_id or 0)
             query = self.cfg_users_query
-        listing = support_admin_call(identity, "GET", users_list_path(query))
+        listing = await asyncio.to_thread(support_admin_call, identity, "GET", users_list_path(query))
         async with self:
             if listing.get("success"):
                 self.cfg_users = [visible_account(item) for item in listing.get("items") or []]
@@ -269,7 +270,7 @@ class LaimConfigMixin(rx.State, mixin=True):
             self.cfg_users_notice = ""
             identity = int(self.identity_type_id or 0)
             user_id = int(self.cfg_user_id)
-        result = support_admin_call(
+        result = await asyncio.to_thread(support_admin_call,
             identity,
             "POST",
             f"/laim/support/users/{user_id}/password",
@@ -288,7 +289,7 @@ class LaimConfigMixin(rx.State, mixin=True):
             )
             identity = int(self.identity_type_id or 0)
             query = self.cfg_users_query
-        listing = support_admin_call(identity, "GET", users_list_path(query))
+        listing = await asyncio.to_thread(support_admin_call, identity, "GET", users_list_path(query))
         async with self:
             if listing.get("success"):
                 self.cfg_users = [visible_account(item) for item in listing.get("items") or []]
@@ -315,7 +316,7 @@ class LaimConfigMixin(rx.State, mixin=True):
             target = int(user_id)
             desired = not _as_bool(blocked)
             previous = list(self.cfg_users)
-        result = support_admin_call(
+        result = await asyncio.to_thread(support_admin_call,
             identity,
             "POST",
             f"/laim/support/users/{target}/status",
@@ -435,8 +436,8 @@ class LaimConfigMixin(rx.State, mixin=True):
             self.cfg_registro_loading = True
             self.cfg_registro_error = ""
             identity = int(self.identity_type_id or 0)
-        metrics = support_admin_call(identity, "GET", "/laim/support/installations/metrics")
-        listing = support_admin_call(identity, "GET", "/laim/support/installations")
+        metrics = await asyncio.to_thread(support_admin_call, identity, "GET", "/laim/support/installations/metrics")
+        listing = await asyncio.to_thread(support_admin_call, identity, "GET", "/laim/support/installations")
         async with self:
             self.cfg_registro_loading = False
             if not metrics.get("success"):
