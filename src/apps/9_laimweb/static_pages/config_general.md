@@ -26,6 +26,11 @@ Abre las cuentas de este portal.
   pedir el desbloqueo desde **Contacto**. **Activar** la desbloquea y
   pone el contador a cero: los fallos anteriores ya no cuentan.
   **Actualizar contraseña** también la desbloquea.
+- **Dar de baja** (en la ficha que abre **Abrir**) pide confirmación y la
+  cuenta deja de poder iniciar sesión. Es una baja lógica: sus datos se
+  conservan, pero la cuenta sale de esta lista. No se puede dar de baja la
+  propia cuenta (para eso está **Darme de baja** en «Sesión activa») ni la
+  de otro administrador.
 
 ### Registro
 

@@ -1768,6 +1768,10 @@ class BrokerBackendClient:
         """Renueva tokens LAIM."""
         return dict(self._request("POST", "/laim/refresh-token") or {})
 
+    def laim_account_deactivate(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Baja lógica de la cuenta de la sesión (JWT de laimweb)."""
+        return dict(self._request("POST", "/laim/auth/deactivate", payload=payload) or {})
+
     def laim_session_permissions(self, identity_type_id: int) -> dict[str, Any]:
         """Obtiene permisos de sesión LAIM."""
         return dict(

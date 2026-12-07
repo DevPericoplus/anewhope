@@ -61,6 +61,13 @@ class UserStatusRequest(BaseModel):
     blocked: bool
 
 
+class UserDeactivateRequest(BaseModel):
+    """Quién pide la baja. laimweb manda su sesión; laim_maintenance, nada."""
+
+    requested_by_user_id: int | None = None
+    requested_by: str = Field(default="", max_length=255)
+
+
 def _guard(authorization: str | None, caller_header: str | None, client_app: str | None) -> None:
     try:
         require_support_caller(authorization, caller_header, client_app)
@@ -151,4 +158,24 @@ def post_user_status(
     _guard(authorization, caller_header, client_app)
     result = get_users_ops_service().set_blocked(user_id, payload.blocked)
     _fail(result)
+    return result
+
+
+@router.post("/{user_id}/deactivate")
+def post_user_deactivate(
+    user_id: int,
+    payload: UserDeactivateRequest,
+    authorization: Annotated[str | None, Header()] = None,
+    caller_header: Annotated[str | None, Header(alias="X-Laim-Caller")] = None,
+    client_app: Annotated[str | None, Header(alias="X-Client-App")] = None,
+) -> dict[str, Any]:
+    """Baja lógica (active = 0). Un rechazo de negocio vuelve con success false."""
+    _guard(authorization, caller_header, client_app)
+    result = get_users_ops_service().deactivate_user(
+        user_id,
+        requested_by_user_id=payload.requested_by_user_id,
+        requested_by=payload.requested_by,
+    )
+    if not result.get("success") and "no encontrado" in str(result.get("error", "")).lower():
+        _fail(result)
     return result

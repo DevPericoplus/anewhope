@@ -4877,6 +4877,27 @@ def laim_logout(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/laim/auth/deactivate", tags=["laim-auth"])
+def laim_account_deactivate(
+    request: Request,
+    payload: dict[str, Any],
+    router: BrokerBackendRouter = Depends(get_router_broker),
+    authorization: Annotated[str | None, Header()] = None,
+    session_token: Annotated[str | None, Header(alias="X-Session-Token")] = None,
+) -> dict[str, Any]:
+    """Baja lógica de la cuenta de la sesión. Contraseña errónea: success false."""
+    if not authorization or not session_token:
+        raise HTTPException(status_code=401, detail="Se requiere sesión")
+    router.set_security_context(authorization=authorization, session_token=session_token)
+    try:
+        return router.laim_account_deactivate(
+            {"password": str(payload.get("password") or "")},
+            _laim_forward_headers(request),
+        )
+    except BrokerBusinessError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @app.post("/laim/refresh-token", tags=["laim-auth"])
 def laim_refresh_token(
     router: BrokerBackendRouter = Depends(get_router_broker),
@@ -5796,6 +5817,28 @@ def laim_support_user_status(
         return router.laim_support_request(
             "POST",
             f"/laim/support/users/{user_id}/status",
+            payload=payload,
+            extra_headers=_laim_forward_headers(request),
+        )
+    except BrokerBusinessError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/laim/support/users/{user_id}/deactivate", tags=["laim-support-users"])
+def laim_support_user_deactivate(
+    user_id: int,
+    request: Request,
+    payload: dict[str, Any],
+    router: BrokerBackendRouter = Depends(get_router_broker),
+    authorization: Annotated[str | None, Header()] = None,
+    session_token: Annotated[str | None, Header(alias="X-Session-Token")] = None,
+) -> dict[str, Any]:
+    """Baja lógica de una cuenta (support_ops). Nunca borra datos."""
+    _support_context(router, authorization, session_token)
+    try:
+        return router.laim_support_request(
+            "POST",
+            f"/laim/support/users/{user_id}/deactivate",
             payload=payload,
             extra_headers=_laim_forward_headers(request),
         )

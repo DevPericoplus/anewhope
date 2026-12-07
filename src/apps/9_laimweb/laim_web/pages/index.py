@@ -3,6 +3,7 @@
 import reflex as rx
 
 from laim_web.app_version import APP_VERSION_LABEL
+from laim_web.components.account_closure import close_my_account_button
 from laim_web.components.auth_modals import auth_modals
 from laim_web.components.config_general_panel import config_general_panel
 from laim_web.components.forum_service_panel import forum_config_embedded
@@ -186,6 +187,7 @@ def user_info_panel() -> rx.Component:
     return rx.vstack(
         rx.text("Sesión activa", class_name="crt-title", font_size="1em"),
         rx.text(LaimWebState.user_name, color=COLORS["text"], font_size=FONT_SIZE_BODY),
+        close_my_account_button(),
         spacing="1",
         width="100%",
     )

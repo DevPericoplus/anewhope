@@ -5527,6 +5527,32 @@ async def laim_logout_endpoint(
         ) from exc
 
 
+@app.post("/laim/auth/deactivate")
+async def laim_account_deactivate_endpoint(
+    payload: dict[str, Any],
+    router: Annotated[RouterMiddleware, Depends(get_router_middleware)],
+    authorization: Annotated[str | None, Header()] = None,
+    session_token: Annotated[str | None, Header(alias="X-Session-Token")] = None,
+) -> dict[str, Any]:
+    """Baja lógica de la propia cuenta. Contraseña errónea: success false."""
+    if not authorization or not session_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Se requiere sesión",
+        )
+    try:
+        return router.laim_account_deactivate(
+            payload={"password": str(payload.get("password") or "")},
+            authorization=authorization,
+            session_token=session_token,
+        )
+    except BusinessRuleError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+
+
 @app.post("/laim/refresh-token")
 async def laim_refresh_token_endpoint(
     router: Annotated[RouterMiddleware, Depends(get_router_middleware)],
@@ -6446,6 +6472,29 @@ async def laim_support_user_status(
         return router.laim_support_request(
             "POST",
             f"/laim/support/users/{user_id}/status",
+            payload=payload,
+            authorization=authorization or "",
+            caller=caller or "",
+            client_app=client_app or "",
+        )
+    except BusinessRuleError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
+@app.post("/laim/support/users/{user_id}/deactivate")
+async def laim_support_user_deactivate(
+    user_id: int,
+    payload: dict[str, Any],
+    router: Annotated[RouterMiddleware, Depends(get_router_middleware)],
+    authorization: Annotated[str | None, Header()] = None,
+    caller: Annotated[str | None, Header(alias="X-Laim-Caller")] = None,
+    client_app: Annotated[str | None, Header(alias="X-Client-App")] = None,
+) -> dict[str, Any]:
+    """Baja lógica de una cuenta (support_ops). Nunca borra datos."""
+    try:
+        return router.laim_support_request(
+            "POST",
+            f"/laim/support/users/{user_id}/deactivate",
             payload=payload,
             authorization=authorization or "",
             caller=caller or "",

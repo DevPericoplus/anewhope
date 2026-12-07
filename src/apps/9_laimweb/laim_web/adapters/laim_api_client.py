@@ -28,6 +28,10 @@ MSG_LOGIN_FIELDS_REQUIRED = "Introduzca su usuario y su contraseña."
 MSG_LOGIN_USERNAME_REQUIRED = "Introduzca su usuario."
 MSG_LOGIN_PASSWORD_REQUIRED = "Introduzca su contraseña."
 MSG_USER_DISABLED = "El usuario no está habilitado. Contacta con soporte."
+# Baja lógica: backend_core solo lo dice con la contraseña correcta.
+MSG_ACCOUNT_CLOSED = (
+    "Esta cuenta está dada de baja. Si quieres recuperarla, contacta con soporte."
+)
 # Menú público «Contacto» y su botón «Contactar» (components/contact_form.py).
 MSG_ACCOUNT_LOCKED = (
     "Su cuenta está bloqueada por seguridad tras demasiados intentos fallidos "
@@ -1195,6 +1199,8 @@ def _sanitize_login_error(raw: object) -> str:
     text = str(raw or "").lower()
     if "bloqueada por seguridad" in text:
         return MSG_ACCOUNT_LOCKED
+    if "dada de baja" in text:
+        return MSG_ACCOUNT_CLOSED
     if "no está habilitado" in text or "no esta habilitado" in text:
         return MSG_USER_DISABLED
     if "credenciales no válidas" in text or "credenciales inválidas" in text:
@@ -1310,6 +1316,22 @@ def laim_logout(access_token: str, session_token: str) -> dict[str, Any]:
     return _request_middleware(
         "POST",
         "/laim/logout",
+        access_token=access_token,
+        session_token=session_token,
+    )
+
+
+def laim_deactivate_own_account(
+    password: str, access_token: str, session_token: str
+) -> dict[str, Any]:
+    """Baja lógica de la cuenta de la sesión (pide la contraseña actual).
+
+    Flujo: LAIM Web → Middleware /laim/auth/deactivate → Broker → Backend Core.
+    """
+    return _request_middleware(
+        "POST",
+        "/laim/auth/deactivate",
+        payload={"password": password},
         access_token=access_token,
         session_token=session_token,
     )

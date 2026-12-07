@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import reflex as rx
 
+from laim_web.account_closure import account_text
 from laim_web.laim_state import LaimWebState
 
 
@@ -157,7 +158,19 @@ def _user_detail_modal() -> rx.Component:
                         on_click=LaimWebState.open_cfg_password,
                         class_name="crt-btn",
                     ),
+                    rx.button(
+                        account_text("admin_button"),
+                        on_click=LaimWebState.ask_cfg_user_deactivate,
+                        class_name="crt-btn crt-btn-danger",
+                        id="cfg-user-deactivate-btn",
+                    ),
                     spacing="2",
+                    flex_wrap="wrap",
+                ),
+                rx.cond(
+                    LaimWebState.cfg_users_error != "",
+                    rx.text(LaimWebState.cfg_users_error, class_name="crt-error", id="cfg-user-error"),
+                    rx.fragment(),
                 ),
                 spacing="3",
                 width="100%",
@@ -204,6 +217,40 @@ def _password_modal() -> rx.Component:
     )
 
 
+def _deactivate_modal() -> rx.Component:
+    """Confirmación de la baja lógica (active = 0). Los datos se conservan."""
+    return rx.cond(
+        LaimWebState.cfg_deactivate_open,
+        rx.box(
+            _modal(
+                account_text("admin_title"),
+                rx.vstack(
+                    rx.text(LaimWebState.cfg_deactivate_question, id="cfg-deactivate-question"),
+                    rx.hstack(
+                        rx.button(
+                            account_text("admin_confirm"),
+                            on_click=LaimWebState.confirm_cfg_user_deactivate,
+                            class_name="crt-btn crt-btn-danger",
+                            id="cfg-deactivate-confirm",
+                        ),
+                        rx.button(
+                            account_text("cancel"),
+                            on_click=LaimWebState.cancel_cfg_user_deactivate,
+                            class_name="crt-btn",
+                            id="cfg-deactivate-cancel",
+                        ),
+                        spacing="2",
+                    ),
+                    spacing="3",
+                ),
+                LaimWebState.cancel_cfg_user_deactivate,
+            ),
+            id="cfg-deactivate-modal",
+        ),
+        rx.fragment(),
+    )
+
+
 def _users_modal() -> rx.Component:
     return rx.cond(
         LaimWebState.cfg_users_open,
@@ -232,12 +279,12 @@ def _users_modal() -> rx.Component:
                 ),
                 rx.cond(
                     LaimWebState.cfg_users_error != "",
-                    rx.text(LaimWebState.cfg_users_error, class_name="crt-error"),
+                    rx.text(LaimWebState.cfg_users_error, class_name="crt-error", id="cfg-users-error"),
                     rx.fragment(),
                 ),
                 rx.cond(
                     LaimWebState.cfg_users_notice != "",
-                    rx.text(LaimWebState.cfg_users_notice),
+                    rx.text(LaimWebState.cfg_users_notice, id="cfg-users-notice"),
                     rx.fragment(),
                 ),
                 _users_table(),
@@ -429,6 +476,7 @@ def config_general_panel() -> rx.Component:
             _users_modal(),
             _user_detail_modal(),
             _password_modal(),
+            _deactivate_modal(),
             _registro_modal(),
             _dash_modal(),
             spacing="3",

@@ -71,6 +71,12 @@ class LaimPasswordResetConfirm(BaseModel):
     password_confirm: str = Field(..., min_length=8)
 
 
+class LaimDeactivateRequest(BaseModel):
+    """Baja de la propia cuenta: la contraseña actual."""
+
+    password: str = Field(default="", max_length=500)
+
+
 def _request_metadata(request: Request) -> tuple[str, str]:
     """Extrae IP y user-agent."""
     forwarded = request.headers.get("X-Forwarded-For", "")
@@ -136,6 +142,34 @@ def laim_logout(
         )
     service = get_laim_auth_service()
     return service.logout(session_token)
+
+
+@router.post("/auth/deactivate")
+def laim_deactivate_own_account(
+    request: Request,
+    payload: LaimDeactivateRequest,
+    authorization: Annotated[str | None, Header()] = None,
+    session_token: Annotated[str | None, Header(alias="X-Session-Token")] = None,
+) -> dict[str, Any]:
+    """Baja lógica de la cuenta de la sesión (JWT de laimweb, no support_ops)."""
+    access_token = (authorization or "").removeprefix("Bearer ").strip()
+    if not access_token or not (session_token or "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Se requiere sesión"
+        )
+    ip_address, user_agent = _request_metadata(request)
+    result = get_laim_auth_service().deactivate_self(
+        access_token=access_token,
+        session_token=session_token.strip(),
+        password=payload.password,
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+    if result.get("http_status") == status.HTTP_401_UNAUTHORIZED:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail=result.get("error")
+        )
+    return result
 
 
 @router.post("/refresh-token")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import reflex as rx
 
 from laim_web.app_version import APP_VERSION_LABEL
+from laim_web.components.account_closure import close_my_account_button
 from laim_web.components.auth_modals import auth_modals
 from laim_web.components.crt_theme import (
     COLORS,
@@ -218,6 +219,7 @@ def portal_sidebar() -> rx.Component:
                     color=COLORS["text"],
                     font_size=FONT_SIZE_BODY,
                 ),
+                close_my_account_button(),
                 spacing="1",
                 width="100%",
             ),

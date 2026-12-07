@@ -33,3 +33,25 @@ def test_support_users_path_core_to_laimweb() -> None:
         if needle != "/laim/support/users":
             continue
         assert "/status" in path.read_text(encoding="utf-8"), path.name
+
+
+def test_deactivate_paths_core_to_laimweb() -> None:
+    """Baja lógica: /deactivate por support_ops y /laim/auth/deactivate por sesión."""
+    for path in (
+        _CORE / "router_laim_users_ops.py",
+        _BROKER / "apibe.py",
+        _MW / "apife.py",
+        _WEB / "laim_web" / "support_gateway.py",
+    ):
+        assert "/deactivate" in path.read_text(encoding="utf-8"), path.name
+    web = (_WEB / "laim_web" / "laim_web.py").read_text(encoding="utf-8")
+    assert "/api/support/users/{user_id:int}/deactivate" in web
+    assert '"/auth/deactivate"' in (_CORE / "router_laim_auth.py").read_text(encoding="utf-8")
+    for path in (
+        _BROKER / "apibe.py",
+        _BROKER / "interfacetocore.py",
+        _MW / "apife.py",
+        _MW / "broker_backend_client.py",
+        _WEB / "laim_web" / "adapters" / "laim_api_client.py",
+    ):
+        assert "/laim/auth/deactivate" in path.read_text(encoding="utf-8"), path.name

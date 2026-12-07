@@ -83,6 +83,19 @@ MSG_ACCOUNT_LOCKED = (
     "Cuenta bloqueada por seguridad tras demasiados intentos fallidos"
 )
 MSG_USER_DISABLED = "El usuario no está habilitado"
+# Baja lógica (active = 0). Solo se muestra con la contraseña correcta; con
+# una errónea, MSG_INVALID_CREDENTIALS. La cadena reconoce «dada de baja».
+MSG_ACCOUNT_CLOSED = (
+    "Esta cuenta está dada de baja. Si quieres recuperarla, contacta con soporte."
+)
+MSG_ACCOUNT_CLOSED_EN = (
+    "This account has been closed. If you want it back, contact support."
+)
+MSG_SELF_DEACTIVATED = "Tu cuenta se ha dado de baja."
+MSG_WRONG_PASSWORD = "Contraseña incorrecta"
+MSG_SESSION_REQUIRED = "Se requiere sesión"
+EVENT_ACCOUNT_DEACTIVATED = "account_deactivated"
+DEACTIVATED_BY_SELF = "self"
 LOCK_REASON_TOO_MANY_ATTEMPTS = "TOO_MANY_ATTEMPTS"
 MSG_RESET_MISMATCH = "Las contraseñas no coinciden"
 MSG_RESET_TOO_SHORT = "La contraseña debe tener al menos 8 caracteres"
@@ -218,7 +231,10 @@ class LaimAuthService:
             return LaimTokenResponse(success=False, error=MSG_INVALID_CREDENTIALS)
         user_name = user.user_name
 
-        if not user.active or user.blocked:
+        if not user.active:
+            return self._closed_account_login(user, password, ip_address, user_agent)
+
+        if user.blocked:
             self._log_failure(user_name, "USER_BLOCKED", "Usuario bloqueado o inactivo", ip_address, user_agent)
             if (
                 user.blocked
@@ -302,6 +318,89 @@ class LaimAuthService:
             session_expires_at=token_pair.session_expires_at,
             session_id=token_pair.session_id,
         )
+
+    def _closed_account_login(
+        self, user: Any, password: str, ip_address: str, user_agent: str
+    ) -> LaimTokenResponse:
+        """Cuenta dada de baja: solo la clave correcta lo revela.
+
+        Con clave errónea responde como siempre. Esos fallos no cuentan para
+        el bloqueo de 5 intentos (``error_code`` distinto de
+        INVALID_PASSWORD): ``blocked`` de una cuenta de baja no se toca.
+        """
+        try:
+            matches = decrypt_password(user.user_password) == password
+        except ValueError:
+            matches = False
+        if not matches:
+            self._log_failure(
+                user.user_name,
+                "DEACTIVATED_INVALID_PASSWORD",
+                "Contraseña inválida en cuenta dada de baja",
+                ip_address,
+                user_agent,
+            )
+            return LaimTokenResponse(success=False, error=MSG_INVALID_CREDENTIALS)
+        self._log_failure(
+            user.user_name, "USER_DEACTIVATED", "Cuenta dada de baja", ip_address, user_agent
+        )
+        return LaimTokenResponse(success=False, error=MSG_ACCOUNT_CLOSED)
+
+    def deactivate_self(
+        self,
+        access_token: str,
+        session_token: str,
+        password: str,
+        ip_address: str = "",
+        user_agent: str = "",
+    ) -> dict[str, Any]:
+        """El usuario de la sesión da de baja su cuenta (pide la clave actual).
+
+        Baja lógica: ``active = 0``. Se revocan sus sesiones y los enlaces de
+        recuperación pendientes; ningún dato se borra ni se anonimiza.
+        """
+        ctx = self.resolve_optional_session_context(access_token, session_token)
+        user_id = int(ctx.get("user_id") or 0)
+        user = self._user_repo.get_user_by_id(user_id) if user_id else None
+        if user is None or not user.active:
+            return {"success": False, "error": MSG_SESSION_REQUIRED, "http_status": 401}
+        try:
+            matches = decrypt_password(user.user_password) == (password or "")
+        except ValueError:
+            matches = False
+        if not matches:
+            self._user_repo.append_auth_log(
+                user_name=user.user_name,
+                event="login_attempt",
+                status="failed",
+                ip_address=ip_address,
+                user_agent=user_agent,
+                details={
+                    "error_code": "DEACTIVATE_INVALID_PASSWORD",
+                    "detail": "Contraseña inválida al darse de baja",
+                },
+            )
+            return {"success": False, "error": MSG_WRONG_PASSWORD}
+        if not self._user_repo.deactivate_user(user.user_id, DEACTIVATED_BY_SELF):
+            return {"success": False, "error": MSG_SESSION_REQUIRED, "http_status": 401}
+        revoked = self._user_repo.revoke_user_sessions(user.user_id)
+        self._user_repo.invalidate_pending_reset_tokens(user.user_id)
+        self._user_repo.append_auth_log(
+            user_name=user.user_name,
+            event=EVENT_ACCOUNT_DEACTIVATED,
+            status="success",
+            ip_address=ip_address,
+            session_id=str(ctx.get("session_id") or "") or None,
+            user_agent=user_agent,
+            details={
+                "action": "self_deactivate",
+                "user_id": user.user_id,
+                "by": DEACTIVATED_BY_SELF,
+                "revoked_sessions": revoked,
+            },
+        )
+        self._logger.info("[laimweb] Baja lógica por el usuario user_id=%s", user.user_id)
+        return {"success": True, "message": MSG_SELF_DEACTIVATED}
 
     def refresh(self, session_token: str) -> LaimTokenResponse:
         """Renueva tokens LAIM."""
@@ -496,6 +595,11 @@ class LaimAuthService:
         record = self._user_repo.get_reset_token_by_hash(token_hash)
         if record is None:
             return {"success": False, "error": MSG_RESET_INVALID}
+        owner = self._user_repo.get_user_by_id(record.user_id)
+        if owner is not None and not owner.active:
+            # Un enlace emitido antes de la baja no cambia la clave ni reactiva.
+            self._user_repo.mark_reset_token_used(record.id)
+            return {"success": False, "error": MSG_ACCOUNT_CLOSED}
         encrypted_password = encrypt_password(password)
         self._user_repo.update_user_password(record.user_id, encrypted_password)
         self._user_repo.mark_reset_token_used(record.id)

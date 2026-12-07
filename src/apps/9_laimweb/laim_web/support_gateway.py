@@ -196,6 +196,11 @@ async def support_user_status(request: Request) -> Response:
     return await _handle_support(request, f"/laim/support/users/{user_id}/status")
 
 
+async def support_user_deactivate(request: Request) -> Response:
+    user_id = request.path_params.get("user_id")
+    return await _handle_support(request, f"/laim/support/users/{user_id}/deactivate")
+
+
 async def support_installations_metrics(request: Request) -> Response:
     return await _handle_support(request, "/laim/support/installations/metrics")
 
