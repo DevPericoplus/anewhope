@@ -485,6 +485,15 @@ class LaimForumRepository:
             {**dict(r), "activa": _bool_value(r["activa"])} for r in rows
         ]
 
+    @staticmethod
+    def _canonical_category_id(conn: Any, categoria_id: str) -> str:
+        """El id de la categoría como está guardado; el recibido si no existe."""
+        stored = conn.execute(
+            text("SELECT id FROM laim_forum_categories WHERE id = :id LIMIT 1"),
+            {"id": categoria_id},
+        ).scalar()
+        return str(stored) if stored is not None else categoria_id
+
     def upsert_subcategory(
         self,
         *,
@@ -497,8 +506,15 @@ class LaimForumRepository:
         ban_seconds: int = 86400,
         log_rotation: str = "weekly",
     ) -> None:
-        """Inserta o actualiza subcategoría."""
+        """Inserta o actualiza subcategoría.
+
+        ``categoria_id`` se guarda tal y como está escrito en
+        laim_forum_categories (migración 037, usuario 2026-12-07): la colación
+        no distingue mayúsculas y «general» acabaría colgando de «General»
+        con otro texto, que las comparaciones exactas separan.
+        """
         with self._engine.begin() as conn:
+            categoria_id = self._canonical_category_id(conn, categoria_id)
             conn.execute(
                 text(
                     """

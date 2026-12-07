@@ -2,6 +2,22 @@
 
 ## [Sin liberar]
 
+### Corregido
+
+- **Ids del foro con el mismo texto que su padre** (migración 037, usuario
+  2026-12-07, todos los entornos). La 017 sembró la categoría `general` y sus
+  subcategorías «Presentaciones» y «Debate» con `categoria_id = 'general'`; la
+  categoría pasó después a `General` y las hijas no. La colación de MariaDB no
+  distingue mayúsculas, así que el foro las contaba bien, pero una comparación
+  exacta las separaba (laim_qa: «General muestra 41 hilos y suma 32» en pre).
+  La 037 deja cada referencia del foro (subcategorías, hilos, moderadores,
+  baneos, infracciones, registro de moderación y notificaciones) con el id tal
+  y como está escrito en su tabla padre; solo cambia diferencias de
+  mayúsculas y es idempotente. `upsert_subcategory` guarda el id de la
+  categoría como está guardado (`_canonical_category_id`). Pines:
+  `version_laim_forum` 0.7.24 y `version_backend_core` 0.8.38. En pre las dos
+  filas ya se corrigieron a mano el 2026-12-07 (la 037 no cambia nada allí).
+
 ### Añadido
 
 - **Baja de cuentas de laimweb, siempre lógica** (laim_qa D00871559da39). Cada
