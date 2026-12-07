@@ -1225,12 +1225,19 @@ class LaimWebState(LaimSharedSessionState, LaimForumMixin, LaimConfigMixin):
             session_id = self.session_id
             before = self._detached_snapshot()
         try:
+            # En un evento en segundo plano ``self`` es el StateProxy de
+            # Reflex: ``type(self)`` es StateProxy y no tiene este método
+            # (laimweb 0.13.1: el foro nunca cargaba). El classmethod leído
+            # a través del proxy queda ligado a la clase real del estado.
             changed = await asyncio.to_thread(
-                type(self)._run_detached_sync, before, method_name, args
+                self._run_detached_sync, before, method_name, args
             )
         except Exception as exc:  # noqa: BLE001
             _session_logger.warning(
-                "[LAIM SESSION] %s falló fuera del lock: %s", method_name, type(exc).__name__
+                "[LAIM SESSION] %s falló fuera del lock: %s",
+                method_name,
+                type(exc).__name__,
+                exc_info=True,
             )
             return
         async with self:
