@@ -91,7 +91,8 @@ def test_register_success_prefills_login_password_on_manual_login() -> None:
     source_path = laimweb_root / "laim_web" / "laim_state.py"
     source = source_path.read_text(encoding="utf-8")
 
-    assert "login_result = laim_login(username, password)" in source
+    # El login va fuera del lock del estado (2026-12-07).
+    assert "login_result = await asyncio.to_thread(laim_login, username, password)" in source
     assert "self.login_password = password" in source
 
 
@@ -133,4 +134,4 @@ def test_apply_laim_login_success_delegates_to_load_user_data() -> None:
     mock_static_page.assert_called_once_with("instaladores")
     assert state.login_modal_open is False
     assert state.login_password == ""
-    assert state._token_renewal_running is True
+    assert state._token_renewal_heartbeat > 0

@@ -174,6 +174,11 @@ def delete_session_tokens(session_id: str) -> None:
     redis_call(lambda c: c.delete(session_tokens_key(session_id)), "delete tokens")
 
 
+def unwrap_handler(attr: Any) -> Callable[..., Any]:
+    """Función real de un método de estado (Reflex lo envuelve en EventHandler)."""
+    return getattr(attr, "fn", attr)
+
+
 def mask_token(value: str) -> str:
     """Primeros 8 caracteres de un token para los logs; nunca el token entero."""
     return str(value or "")[:8]
@@ -202,8 +207,13 @@ class LaimSharedSessionState(SharedSessionState):
         access_expires_at: int = 0,
         session_expires_at: int = 0,
         session_id: str = "",
+        persist: bool = True,
     ) -> None:
-        """Carga datos de usuario tras login LAIM."""
+        """Carga datos de usuario tras login LAIM.
+
+        ``persist=False`` no escribe en Redis (quien llama ya guardó los
+        tokens fuera del lock del estado, p. ej. la reanudación).
+        """
         self.user_id = user_id
         self.organization_id = organization_id
         self.identity_type_id = identity_type_id
@@ -226,12 +236,16 @@ class LaimSharedSessionState(SharedSessionState):
         self.last_activity = datetime.now().isoformat()
         self.current_app = "laimweb"
 
-        self._save_tokens_to_redis()
+        if persist:
+            self._save_tokens_to_redis()
 
     def clear_session(self) -> None:
         """Limpia sesión LAIM y elimina tokens en Redis."""
         session_id = self.session_id
-        super().clear_session()
+        # ``clear_session`` es público y Reflex lo convierte en EventHandler:
+        # ``super().clear_session()`` solo creaba un EventSpec y no limpiaba
+        # nada. Se llama a la función real.
+        unwrap_handler(SharedSessionState.clear_session)(self)
         self.current_app = "laimweb"
         if session_id:
             self._delete_tokens_from_redis(session_id)

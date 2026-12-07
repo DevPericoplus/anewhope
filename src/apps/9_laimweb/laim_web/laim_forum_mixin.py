@@ -435,8 +435,7 @@ class LaimForumMixin(rx.State, mixin=True):
         "Kick",
     ]
 
-    # Polling
-    _forum_poll_running: bool = False
+    # Polling: solo en /foro (forum_on_page_load); se apaga al salir.
     forum_poll_enabled: bool = False
 
     # Vista previa de imagen
@@ -832,24 +831,22 @@ class LaimForumMixin(rx.State, mixin=True):
         if not self.is_logged_in:
             return rx.redirect("/")
         self.forum_error = ""
+        # El bucle de renovación sondea el foro mientras esto sea True;
+        # set_menu, on_page_load de la portada y el logout lo apagan.
         self.forum_poll_enabled = True
         self.forum_active_thread_id = 0
-        self.forum_load_catalog()
-        self._forum_sync_my_avatar_preview()
-        self.forum_poll_notifications()
-        if self.is_logged_in:
-            recorder = getattr(self, "_record_auditoria_seccion", None)
-            if callable(recorder):
-                recorder("foro")
         from laim_web.laim_state import LaimWebState
 
-        if self.is_logged_in and self.session_token and not self._token_renewal_running:
-            self._token_renewal_running = True
-            return LaimWebState.auto_renew_tokens_loop
-        if self.is_logged_in and not self._forum_poll_running:
-            self._forum_poll_running = True
-            return LaimWebState.forum_poll_loop
-        return None
+        # Sin red bajo el lock: catálogo, avatar y avisos van en segundo plano.
+        import time as _time
+
+        events: list[Any] = [
+            LaimWebState.forum_load_catalog_bg,
+            LaimWebState.forum_page_extras_bg,
+            LaimWebState.record_auditoria_seccion_bg("foro"),
+        ]
+        events.extend(self._loop_start_events(_time.time()))
+        return events
 
     @forum_event
     def forum_my_threads_on_load(self) -> EventHandlerReturn:
@@ -875,10 +872,11 @@ class LaimForumMixin(rx.State, mixin=True):
         if not self.is_laim_admin:
             return rx.redirect("/foro")
         self.forum_admin_view = "hub"
-        self.forum_service_refresh_health()
-        self.forum_load_admin_panel()
-        self.forum_load_admin_extended()
-        return None
+        self.forum_poll_enabled = False
+        from laim_web.laim_state import LaimWebState
+
+        # Misma carga que Configuración › Foro, fuera del lock del estado.
+        return LaimWebState.load_config_foro_bg
 
     def forum_service_refresh_health(self) -> None:
         """Actualiza badge y detalle del servicio de foro."""
@@ -2478,21 +2476,11 @@ class LaimForumMixin(rx.State, mixin=True):
     def forum_close_image_preview(self) -> None:
         self.forum_preview_image_url = ""
 
-    @forum_background_event
-    async def forum_poll_loop(self) -> None:
-        """Polling periódico de notificaciones y respuestas del hilo activo."""
-        import asyncio
-
-        from laim_web.adapters.laim_api_client import laim_forum_get_poll_interval_seconds
-
-        interval = laim_forum_get_poll_interval_seconds()
-        while True:
-            async with self:
-                if not self.is_logged_in:
-                    self._forum_poll_running = False
-                    break
-                self.forum_poll_tick()
-            await asyncio.sleep(interval)
+    # El sondeo del foro lo hace el bucle de renovación
+    # (LaimWebState.auto_renew_tokens_loop → forum_poll_tick_bg) mientras
+    # forum_poll_enabled sea True. El antiguo forum_poll_loop duplicaba ese
+    # sondeo, llamaba a la red con el lock del estado y no paraba nunca
+    # (2026-12-07).
 
     @forum_event
     def forum_moderate_pin(self) -> None:

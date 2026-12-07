@@ -155,7 +155,7 @@ def test_expired_session_reopens_login_without_leaving_the_page() -> None:
     renewal = STATE[STATE.index("def _handle_renewal_session_expired") :]
     assert 'self.active_menu = "inicio"' not in renewal.split("def ", 2)[1]
     assert "RENEWAL_THRESHOLD_SECONDS" in STATE
-    assert "await asyncio.sleep(60)" in STATE
+    assert "RENEWAL_LOOP_INTERVAL = 60" in STATE
 
 
 def test_logs_show_thread_activity_with_the_same_filters() -> None:

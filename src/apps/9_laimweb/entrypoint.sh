@@ -57,8 +57,16 @@ done
     done
 ) &
 
+# Ping de Socket.IO (Reflex 0.8.25: 25 s / 120 s por defecto). Con 15/30 un
+# socket muerto se detecta en <= 45 s: su registro en Redis desaparece antes
+# y una pestaña que se reconecta no recibe un token nuevo (estado vacío)
+# tan a menudo. El compose puede fijar otros valores (2026-12-07).
+export REFLEX_SOCKET_INTERVAL="${REFLEX_SOCKET_INTERVAL:-15}"
+export REFLEX_SOCKET_TIMEOUT="${REFLEX_SOCKET_TIMEOUT:-30}"
+
 echo "=========================================="
 echo "LAIM Web — backend 8010 / frontend 3110"
+echo "Socket.IO ping ${REFLEX_SOCKET_INTERVAL}s / timeout ${REFLEX_SOCKET_TIMEOUT}s"
 echo "Foro consumido via: ${LAIM_FORUM_API_BASE_URL:-(backend)}"
 echo "=========================================="
 # Producción: --env dev sirve el React de desarrollo y la consola

@@ -274,7 +274,7 @@ def test_selecting_a_case_plays_and_homes_on_first_step() -> None:
     assert "return self._start_escenario_playback()" in select
     menu = state.split("def set_menu", 1)[1].split("def ", 1)[0]
     opened = menu.split('item == "escenarios"', 1)[1].split("if item", 1)[0]
-    assert "return self._start_escenario_playback()" in opened
+    assert "events.append(self._start_escenario_playback())" in opened
     play = state.split("def escenario_play(", 1)[1].split("def ", 1)[0]
     assert "self.escenario_step = 1" in play
     loop = state.split("def escenario_play_loop", 1)[1].split("def ", 1)[0]

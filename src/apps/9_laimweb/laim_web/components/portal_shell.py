@@ -5,6 +5,7 @@ from __future__ import annotations
 import reflex as rx
 
 from laim_web.app_version import APP_VERSION_LABEL
+from laim_web.cookie_consent import cookie_settings_link
 from laim_web.components.account_closure import close_my_account_button
 from laim_web.components.auth_modals import auth_modals
 from laim_web.components.crt_theme import (
@@ -259,6 +260,7 @@ def portal_footer() -> rx.Component:
     return rx.hstack(
         rx.text(APP_VERSION_LABEL, color=COLORS["muted"], font_size=FONT_SIZE_SMALL),
         rx.box(flex_grow="1"),
+        cookie_settings_link(COLORS["muted"], FONT_SIZE_SMALL),
         rx.text(
             "© 2025 LAIM — Local Artificial Intelligence Management",
             color=COLORS["muted"],
