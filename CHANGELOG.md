@@ -4,6 +4,13 @@
 
 ### Corregido
 
+- **dev: el alta de laimweb vuelve a pasar la verificación anti-bot** (laim_qa LAIMWEB User
+  access paso 3, 2026-12-08). Las páginas de laimweb de dev pasaron a `laimweb.house.loc`
+  (nginx redirige `laim.house.loc`) y `laim_cap_api_endpoint` seguía en `laim.house.loc`: el
+  navegador bloqueaba el `POST /redeem` de Cap por CORS. El endpoint va ahora en el mismo host
+  que `laimweb_api_url`, y `test_cap_endpoint_same_origin.py` lo exige en silicon, dev y pre.
+  Solo configuración: se aplica con el siguiente Update_laimweb de dev, sin subir pines.
+
 - **laimweb 0.13.2: el foro vuelve a cargar y Configuración no bloquea el proceso** (silicon
   2026-12-07, laim_qa LAIMWEB User access paso 20 y Configuration paso 3). En un evento en
   segundo plano Reflex pasa un `StateProxy`: `_run_detached` llamaba a
