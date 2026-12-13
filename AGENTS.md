@@ -11476,6 +11476,20 @@ terminal, mismo patrón ya usado con `jwt_access_secret_key`.
   formato (`.deb` en `linux_deb`, `.rpm` en `linux_rpm`) o sin clave →
   `has_update: false` con `artifact_type: "package"`, registrado.
 
+**[x] Implementado** (manifiesto firmado, LAIM pkg218, C5, 2026-12-13):
+- laim_maintenance publica `<edición>/patches/manifest/<versión>.json` y su
+  firma Ed25519 `<versión>.json.sig` (fmanagement `POST
+  /product/manifest/upload`, inmutable). `check_last_version`, con oferta y
+  sin `plugin_name`, añade `update_manifest` (texto exacto, nunca
+  re-serializado: la firma es de los bytes) y `update_manifest_sig`
+  (`laim_update_manifest.py`).
+- **Nunca** cambia el HMAC ni `signed_payload` (clientes ≤ 3.2.11). El
+  servidor no verifica la firma (no tiene la pública); solo exige que el
+  manifiesto sea de esa edición y versión y la firma base64 de una línea.
+- Sin manifiesto, sin firma, ilegible, de otra versión o un enlace fuera de
+  la carpeta: la respuesta es la de siempre y se anota (INFO si falta,
+  WARNING si está mal). **Nunca** falla la oferta por el manifiesto.
+
 ### 37.3. Caché de ficheros en laimweb + integridad
 
 Los ficheros de producto/parches/plugins viven en el storage del backend
@@ -11589,6 +11603,20 @@ Reconocer».
   `load_install_register_keys` es la misma resolución para verify y
   propose — no exigir las dos filas en DB para aceptar el sobre.
 - Migraciones `030_laim_installations.sql` + `031_laim_installation_metrics.sql`.
+- **Firma del serial (LAIM pkg218, C16, 2026-12-13).** Al quedar registrada
+  (alta manual o Reconocer) se firma con Ed25519
+  `laim-serial-v1|<serial>|<master_key_id o vacío>|<registered_at>` (RFC3339
+  UTC a segundos, `Z`) con la semilla de `LAIM_SERIAL_SIGNING_ED25519_KEY`
+  (base64 de 32 bytes; vault `laim_serial_signing_ed25519_key`, la crea el
+  usuario). La respuesta añade `serial_signature`, `serial_signature_key_id`
+  (8 hex del sha256 de la pública) y `registered_at`, en
+  `register_manual`, `recognize` y en el **ACK** de laim (el canal por el
+  que LAIM la recibe). El `master_key_id` es el que mande laim en el sobre
+  del ACK (`master_key_id`, opcional; vacío si no lo manda); no se guarda en
+  base de datos. Ed25519 es determinista: cada ACK devuelve la misma firma.
+  Sin la variable o con una semilla mala: sin firma, el registro como hoy y
+  un aviso por proceso (nunca el valor). Distinta de
+  `LAIM_SERIAL_SIGNING_KEY` (HMAC de `laim init`, viaja en el binario).
 
 ### 37.6. Checklist antes de implementar
 

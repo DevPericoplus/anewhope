@@ -4616,6 +4616,9 @@ _laim_exchange_key = _load_backend_module("laim_exchange_key_core", _exchange_ke
 _update_signing = _load_backend_module(
     "laim_update_signing_core", _REPO_ROOT / "src/2_shared_application/security/laim_update_signing.py"
 )
+_update_manifest = _load_backend_module(
+    "laim_update_manifest_core", _REPO_ROOT / "src/2_shared_application/security/laim_update_manifest.py"
+)
 _laim_serial_for_updates = _load_backend_module(
     "laim_serial_for_updates", _REPO_ROOT / "src/2_shared_application/security/laim_serial.py"
 )
@@ -4935,7 +4938,34 @@ def check_last_version(
     response["signature"] = signature
     response["key_id"] = key.key_id
     response["key_fingerprint"] = fingerprint
+    if not plugin_name:
+        _attach_update_manifest(response, edition, latest_version)
     return response
+
+
+def _attach_update_manifest(response: dict[str, Any], edition: str, version: str) -> None:
+    """LAIM pkg218 (C5): si laim_maintenance publicó el manifiesto firmado de
+    la versión ofrecida, añade `update_manifest` (texto exacto) y
+    `update_manifest_sig`. El HMAC y `signed_payload` no cambian. Sin
+    manifiesto, o si no se puede leer, la oferta sigue como antes y se anota:
+    nunca falla por esto. Solo el núcleo: el manifiesto es de la versión de
+    producto, no de un plugin."""
+    log = logging.getLogger(__name__)
+    try:
+        found = _update_manifest.find_update_manifest(_laim_product_storage_base(), edition, version)
+    except Exception:  # noqa: BLE001 - el manifiesto nunca tumba la oferta
+        log.exception("check_last_version: error leyendo el manifiesto de actualización %s/%s", edition, version)
+        return
+    if found.manifest is None:
+        if found.reason.startswith("sin manifiesto"):
+            log.info("check_last_version: sin manifiesto de actualización de %s/%s (%s)", edition, version, found.reason)
+        else:
+            log.warning(
+                "check_last_version: manifiesto de actualización de %s/%s no enviado: %s", edition, version, found.reason
+            )
+        return
+    response["update_manifest"] = found.manifest.text
+    response["update_manifest_sig"] = found.manifest.signature
 
 
 def _served_patch_path(leaf_dir: Path, version: str, filename: str) -> Path | None:

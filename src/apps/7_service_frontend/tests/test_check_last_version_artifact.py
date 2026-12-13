@@ -41,3 +41,36 @@ def test_the_middleware_router_forwards_artifact() -> None:
     assert "self._broker_client.check_last_version(edition, platform, current_version, plugin_name, artifact)" in source
     api = (_BASE / "apife.py").read_text(encoding="utf-8")
     assert "router.check_last_version(session, edition, platform, current_version, plugin_name, artifact)" in api
+
+
+# LAIM pkg218 (C5, C16): el middleware no filtra campos de backend_core.
+def test_the_broker_client_returns_the_manifest_fields_untouched() -> None:
+    fields = {
+        "has_update": True,
+        "update_manifest": '{"format":1, "version":"3.2.12"}\n',
+        "update_manifest_sig": "c2ln",
+    }
+    client = object.__new__(client_mod.BrokerBackendClient)
+    client._request = lambda method, path, **kw: dict(fields)
+    got = client_mod.BrokerBackendClient.check_last_version(client, "community_edition", "windows", "3.2.11")
+    assert got == fields
+
+
+def test_the_installations_relay_returns_the_serial_signature_untouched() -> None:
+    ack = {
+        "success": True,
+        "registered": True,
+        "status": "registered",
+        "serial_signature": "c2ln",
+        "serial_signature_key_id": "abcd1234",
+        "registered_at": "2026-12-13T10:00:05Z",
+    }
+    client = object.__new__(client_mod.BrokerBackendClient)
+    client.laim_support_request = lambda method, path, **kw: dict(ack)
+    got = client_mod.BrokerBackendClient.laim_installations_request(
+        client, "POST", "/laim/installations/ack", payload={}, query_string="major_version=3"
+    )
+    assert got == ack
+    source = (_BASE / "apife.py").read_text(encoding="utf-8")
+    # apife devuelve el resultado tal cual (solo convierte success=false en 400).
+    assert 'if result.get("success") is False:' in source

@@ -2,6 +2,24 @@
 
 ## [Sin liberar]
 
+### Añadido
+
+- **backend_core: manifiesto de actualización firmado y firma del número de serie** (LAIM
+  pkg218, contrato C5 y C16, 2026-12-13).
+  - `/check_last_version`: si laim_maintenance publicó
+    `<edición>/patches/manifest/<versión>.json` y su `.sig` (fmanagement
+    `POST /product/manifest/upload`) para la versión que se ofrece, la respuesta añade
+    `update_manifest` (el texto exacto) y `update_manifest_sig`. El HMAC y `signed_payload` no
+    cambian. Sin manifiesto, o si no se puede leer o describe otra versión, la respuesta es la
+    de siempre y se anota en el log. Solo el núcleo (no un plugin).
+  - Registro: al quedar registrada una instalación (alta manual o Reconocer), backend_core
+    firma con Ed25519 `laim-serial-v1|<serial>|<master_key_id o vacío>|<registered_at>` con
+    `LAIM_SERIAL_SIGNING_ED25519_KEY` (vault `laim_serial_signing_ed25519_key`) y devuelve
+    `serial_signature`, `serial_signature_key_id` y `registered_at`; LAIM los recibe en el ACK.
+    Sin la variable, el registro sigue como hoy y se anota en el log.
+  - Middleware y broker no cambian: reenvían el JSON tal cual (pruebas de paso).
+  Sube `version_backend_core` en el próximo Preparar.
+
 ### Corregido
 
 - **dev: el alta de laimweb vuelve a pasar la verificación anti-bot** (laim_qa LAIMWEB User

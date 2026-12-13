@@ -60,3 +60,47 @@ def test_the_core_client_adds_artifact_only_when_given() -> None:
         "/check_last_version?edition=community_edition&platform=linux_rpm&current_version=3.2.10&artifact=package"
     ]
     assert _core_paths() == ["/check_last_version?edition=community_edition&platform=linux_rpm&current_version=3.2.10"]
+
+
+# LAIM pkg218 (C5, C16): el broker no filtra campos. Lo que añade backend_core
+# (`update_manifest`, `update_manifest_sig`; la firma del serial en el ACK)
+# llega igual al middleware.
+_MANIFEST_FIELDS = {
+    "has_update": True,
+    "signed_payload": "community_edition|windows|patch|3.2.12|f.tar|sha256=00",
+    "update_manifest": '{"format":1, "version":"3.2.12"}\n',
+    "update_manifest_sig": "c2ln",
+}
+
+
+def test_the_route_returns_the_manifest_fields_untouched() -> None:
+    router = MagicMock()
+    router.check_last_version.return_value = dict(_MANIFEST_FIELDS)
+    apibe.app.dependency_overrides[apibe.get_router_broker] = lambda: router
+    params = {"edition": "community_edition", "platform": "windows", "current_version": "3.2.11"}
+    assert TestClient(apibe.app).get("/check_last_version", params=params).json() == _MANIFEST_FIELDS
+
+
+def test_the_core_client_returns_the_manifest_fields_untouched() -> None:
+    client = object.__new__(core.CoreBackendClient)
+    client._request = lambda method, path, **kw: dict(_MANIFEST_FIELDS)
+    got = core.CoreBackendClient.check_last_version(client, "community_edition", "windows", "3.2.11")
+    assert got == _MANIFEST_FIELDS
+
+
+def test_the_ack_relay_keeps_the_serial_signature() -> None:
+    ack = {
+        "success": True,
+        "registered": True,
+        "status": "registered",
+        "serial_signature": "c2ln",
+        "serial_signature_key_id": "abcd1234",
+        "registered_at": "2026-12-13T10:00:05Z",
+    }
+    router = MagicMock()
+    router.laim_installations_request.return_value = dict(ack)
+    apibe.app.dependency_overrides[apibe.get_router_broker] = lambda: router
+    body = {"v": "1", "iv": "aa", "ct": "bb"}
+    response = TestClient(apibe.app).post("/laim/installations/ack?major_version=3", json=body)
+    assert response.status_code == 200
+    assert response.json() == ack
