@@ -205,7 +205,10 @@ def _ack_encrypted(envelope: dict[str, Any], major_version: str) -> dict[str, An
     plain, err, svc = _open_install_plain(envelope, major_version)
     if err is not None:
         return err
-    result = svc.ack_from_laim(str(plain.get("serial_number") or ""))
+    result = svc.ack_from_laim(
+        str(plain.get("serial_number") or ""),
+        master_key_id=str(plain.get("master_key_id") or ""),
+    )
     return _fail(result)
 
 

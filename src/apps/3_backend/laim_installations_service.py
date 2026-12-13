@@ -9,6 +9,24 @@ from typing import Any, Callable
 
 from sqlalchemy.engine import Engine
 
+
+def _load_serial_signature() -> Any:
+    """laim_serial_signature.py (C16) por ruta, como el resto del servicio."""
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    name = "laim_serial_signature_installations"
+    if name in sys.modules:
+        return sys.modules[name]
+    path = Path(__file__).resolve().parents[2] / "2_shared_application" / "security" / "laim_serial_signature.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
 MSG_SERIAL_INVALID = "El número de serie no es válido"
 MSG_SERIAL_UNAVAILABLE = (
     "No se puede validar el número de serie ahora mismo. "
@@ -109,8 +127,13 @@ class LaimInstallationsService:
         user_repo: Any | None = None,
         installation_repo: Any | None = None,
         license_repo: Any | None = None,
+        serial_signer: Callable[[str, str, datetime | None], dict[str, str] | None] | None = None,
     ) -> None:
         self._logger = logging.getLogger("LaimInstallationsService")
+        # C16 (LAIM pkg218): firma Ed25519 del serial al quedar registrado.
+        # Por defecto, la semilla de LAIM_SERIAL_SIGNING_ED25519_KEY; sin ella
+        # no hay firma y el registro sigue como hoy.
+        self._sign_serial = serial_signer or _load_serial_signature().sign_registration
         if user_repo is not None and installation_repo is not None and verify_serial is not None:
             self._verify = verify_serial
             self._users = user_repo
@@ -278,7 +301,7 @@ class LaimInstallationsService:
         public = item.as_public_dict()
         if "master_key" in str(public):
             raise RuntimeError("fuga de master_key")
-        return {"success": True, "item": public}
+        return {"success": True, "item": public, **self._serial_signature(item)}
 
     def propose_from_laim(
         self,
@@ -325,8 +348,12 @@ class LaimInstallationsService:
         self._installs.reset_register_attempts(email)
         return {"success": True, "item": row.as_public_dict()}
 
-    def ack_from_laim(self, serial_number: str) -> dict[str, Any]:
-        """ACK público: ¿este serial está reconocido en laimweb? No cuenta como intento."""
+    def ack_from_laim(self, serial_number: str, master_key_id: str = "") -> dict[str, Any]:
+        """ACK público: ¿este serial está reconocido en laimweb? No cuenta como intento.
+
+        Registrado: añade la firma del serial (C16) con el `master_key_id`
+        que mande laim (o vacío). Es determinista (Ed25519 y el mismo
+        `registered_at`), así que cada ACK devuelve la misma firma."""
         serial = (serial_number or "").strip()
         hmac_error = self._serial_hmac(serial)
         if hmac_error == MSG_SERIAL_UNAVAILABLE:
@@ -337,11 +364,14 @@ class LaimInstallationsService:
         if existing is None:
             return {"success": True, "registered": False, "status": "unknown"}
         registered = existing.status == "registered"
-        return {
+        result: dict[str, Any] = {
             "success": True,
             "registered": registered,
             "status": existing.status,
         }
+        if registered:
+            result.update(self._serial_signature(existing, master_key_id))
+        return result
 
     def recognize(self, user_id: int, installation_id: int) -> dict[str, Any]:
         row = self._owned(user_id, installation_id)
@@ -358,7 +388,7 @@ class LaimInstallationsService:
         )
         item = self._installs.get_by_id(row.installation_id)
         assert item is not None
-        return {"success": True, "item": item.as_public_dict()}
+        return {"success": True, "item": item.as_public_dict(), **self._serial_signature(item)}
 
     def reject(self, user_id: int, installation_id: int) -> dict[str, Any]:
         row = self._owned(user_id, installation_id)
@@ -452,6 +482,16 @@ class LaimInstallationsService:
         if "master_key" in blob or "user_password" in blob:
             raise RuntimeError("fuga de secretos en métricas de instalaciones")
         return payload
+
+    def _serial_signature(self, row: Any, master_key_id: str = "") -> dict[str, str]:
+        """`serial_signature`, `serial_signature_key_id` y `registered_at`
+        (C16), o nada si no se puede firmar. Nunca hace fallar el registro."""
+        try:
+            signed = self._sign_serial(row.serial_number, master_key_id, row.registered_at)
+        except Exception:  # noqa: BLE001 - la firma nunca tumba el registro
+            self._logger.exception("no se pudo firmar el número de serie")
+            return {}
+        return dict(signed) if signed else {}
 
     def _owned(self, user_id: int, installation_id: int):
         row = self._installs.get_by_id(installation_id)
