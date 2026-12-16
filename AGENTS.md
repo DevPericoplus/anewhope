@@ -3597,6 +3597,7 @@ Frontend/Backoffice → Middleware → Broker → Backend IA → fmanagement
 ## ADRs
 
 - `src/docs/stack_of_technologies.adr`: decisión de bajar a Python 3.13 por compatibilidad de dependencias.
+- `src/docs/adr/009_valor_probatorio_de_lo_recuperado_en_laim.md` (usuario, 2026-12-16; sin implementar, pendiente de revisión legal): cada instalación de LAIM firma sus almacenes con una clave Ed25519 propia y su pública se registra en laim.app ligada al serial (tabla solo de añadir, sin atarla al hardware), para que lo recuperado con la clave de recuperación de producto se pueda verificar. Afecta al alta de `laim_installations` (§ 37.5.1).
 
 ### Guía para ubicación de cambios
 
