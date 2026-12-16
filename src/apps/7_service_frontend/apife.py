@@ -6334,6 +6334,50 @@ async def laim_support_patch_ticket(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
+@app.get("/laim/support/tickets/{ticket_id}/notes")
+async def laim_support_ticket_notes(
+    ticket_id: int,
+    router: Annotated[RouterMiddleware, Depends(get_router_middleware)],
+    authorization: Annotated[str | None, Header()] = None,
+    caller: Annotated[str | None, Header(alias="X-Laim-Caller")] = None,
+    client_app: Annotated[str | None, Header(alias="X-Client-App")] = None,
+) -> dict[str, Any]:
+    """Notas internas del ticket: solo support_ops; el usuario nunca las ve."""
+    try:
+        return router.laim_support_request(
+            "GET",
+            f"/laim/support/tickets/{ticket_id}/notes",
+            authorization=authorization or "",
+            caller=caller or "",
+            client_app=client_app or "",
+        )
+    except BusinessRuleError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
+@app.post("/laim/support/tickets/{ticket_id}/notes")
+async def laim_support_add_ticket_note(
+    ticket_id: int,
+    payload: dict[str, Any],
+    router: Annotated[RouterMiddleware, Depends(get_router_middleware)],
+    authorization: Annotated[str | None, Header()] = None,
+    caller: Annotated[str | None, Header(alias="X-Laim-Caller")] = None,
+    client_app: Annotated[str | None, Header(alias="X-Client-App")] = None,
+) -> dict[str, Any]:
+    """Añade una nota interna (la valida backend_core)."""
+    try:
+        return router.laim_support_request(
+            "POST",
+            f"/laim/support/tickets/{ticket_id}/notes",
+            payload=payload,
+            authorization=authorization or "",
+            caller=caller or "",
+            client_app=client_app or "",
+        )
+    except BusinessRuleError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
 @app.get("/laim/support/users")
 async def laim_support_list_users(
     router: Annotated[RouterMiddleware, Depends(get_router_middleware)],

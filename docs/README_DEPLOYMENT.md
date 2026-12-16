@@ -63,6 +63,15 @@ deben consultar MariaDB directamente, sin fallback a mocks.
 - `sessions`: sesiones activas/inactivas para auditoría y seguridad.
 - `auth_logs`: auditoría de login/logout y eventos de autenticación.
 
+### Base de datos LAIM (`laim_core_db`, cambios recientes)
+
+- `laim_ticket_notas_internas` (2026-12-16, migración 038): notas internas de un
+  ticket de soporte (`laim_tickets`, FK con borrado en cascada). Solo las rutas de
+  operador (`/api/support/tickets/{id}/notes`, support_ops) las leen y escriben; el
+  usuario nunca las ve. Guardan metadatos y la referencia al correo del buzón
+  soporte@laim.app (`gmail_message_id`, `gmail_thread_id`), nunca la autorización ni
+  el cuerpo. Único `(ticket_id, source_ref)` para reintentos idempotentes.
+
 ### Base de datos de proyectos (`myllm_projects_db`)
 
 Relación esperada: `organizaciones` → `proyectos` → `versiones` → `cambios`.

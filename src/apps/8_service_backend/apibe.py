@@ -5688,6 +5688,46 @@ def laim_support_patch_ticket(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+@app.get("/laim/support/tickets/{ticket_id}/notes", tags=["laim-support-tickets"])
+def laim_support_ticket_notes(
+    ticket_id: int,
+    request: Request,
+    router: BrokerBackendRouter = Depends(get_router_broker),
+    authorization: Annotated[str | None, Header()] = None,
+    session_token: Annotated[str | None, Header(alias="X-Session-Token")] = None,
+) -> dict[str, Any]:
+    """Notas internas del ticket: solo support_ops; el usuario nunca las ve."""
+    _support_context(router, authorization, session_token)
+    try:
+        return router.laim_support_request(
+            "GET", f"/laim/support/tickets/{ticket_id}/notes", extra_headers=_laim_forward_headers(request)
+        )
+    except BrokerBusinessError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/laim/support/tickets/{ticket_id}/notes", tags=["laim-support-tickets"])
+def laim_support_add_ticket_note(
+    ticket_id: int,
+    request: Request,
+    payload: dict[str, Any],
+    router: BrokerBackendRouter = Depends(get_router_broker),
+    authorization: Annotated[str | None, Header()] = None,
+    session_token: Annotated[str | None, Header(alias="X-Session-Token")] = None,
+) -> dict[str, Any]:
+    """Añade una nota interna (la valida backend_core)."""
+    _support_context(router, authorization, session_token)
+    try:
+        return router.laim_support_request(
+            "POST",
+            f"/laim/support/tickets/{ticket_id}/notes",
+            payload=payload,
+            extra_headers=_laim_forward_headers(request),
+        )
+    except BrokerBusinessError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @app.get("/laim/support/users", tags=["laim-support-users"])
 def laim_support_list_users(
     request: Request,

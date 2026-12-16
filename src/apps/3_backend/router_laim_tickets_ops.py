@@ -35,7 +35,15 @@ sys.modules["laim_tickets_service_ops"] = _svc_mod
 _spec.loader.exec_module(_svc_mod)
 LaimTicketsService = _svc_mod.LaimTicketsService
 
+_notes_path = Path(__file__).resolve().parent / "laim_ticket_notes_service.py"
+_notes_spec = importlib.util.spec_from_file_location("laim_ticket_notes_service_ops", _notes_path)
+_notes_mod = importlib.util.module_from_spec(_notes_spec)
+sys.modules["laim_ticket_notes_service_ops"] = _notes_mod
+_notes_spec.loader.exec_module(_notes_mod)
+LaimTicketNotesService = _notes_mod.LaimTicketNotesService
+
 _tickets_service: LaimTicketsService | None = None
+_notes_service: LaimTicketNotesService | None = None
 
 
 def get_laim_tickets_service() -> LaimTicketsService:
@@ -43,6 +51,14 @@ def get_laim_tickets_service() -> LaimTicketsService:
     if _tickets_service is None:
         _tickets_service = LaimTicketsService()
     return _tickets_service
+
+
+def get_laim_ticket_notes_service() -> LaimTicketNotesService:
+    """Notas internas: solo estas rutas de operador las leen o escriben."""
+    global _notes_service
+    if _notes_service is None:
+        _notes_service = LaimTicketNotesService()
+    return _notes_service
 
 
 class TicketEstadoRequest(BaseModel):
@@ -170,3 +186,37 @@ def patch_ticket(
         )
         raise HTTPException(status_code=code, detail=result.get("error"))
     return result
+
+
+def _notes_result(result: dict[str, Any]) -> dict[str, Any]:
+    if not result.get("success"):
+        raise HTTPException(
+            status_code=int(result.get("http_status") or status.HTTP_400_BAD_REQUEST),
+            detail=result.get("error"),
+        )
+    return result
+
+
+@router.get("/{ticket_id}/notes")
+def list_ticket_notes(
+    ticket_id: int,
+    authorization: Annotated[str | None, Header()] = None,
+    caller_header: Annotated[str | None, Header(alias="X-Laim-Caller")] = None,
+    client_app: Annotated[str | None, Header(alias="X-Client-App")] = None,
+) -> dict[str, Any]:
+    """Notas internas del ticket (solo operador; el usuario nunca las ve)."""
+    _guard(authorization, caller_header, client_app)
+    return _notes_result(get_laim_ticket_notes_service().list_notes(ticket_id))
+
+
+@router.post("/{ticket_id}/notes")
+def add_ticket_note(
+    ticket_id: int,
+    payload: dict[str, Any],
+    authorization: Annotated[str | None, Header()] = None,
+    caller_header: Annotated[str | None, Header(alias="X-Laim-Caller")] = None,
+    client_app: Annotated[str | None, Header(alias="X-Client-App")] = None,
+) -> dict[str, Any]:
+    """Añade una nota interna. Con la misma source_ref devuelve la que ya existe."""
+    _guard(authorization, caller_header, client_app)
+    return _notes_result(get_laim_ticket_notes_service().add_note(ticket_id, payload))
