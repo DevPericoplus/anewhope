@@ -4,6 +4,15 @@
 
 ### Añadido
 
+- **Notas internas de los tickets de soporte** (usuario, 2026-12-16). Migración
+  `038_laim_ticket_notas_internas.sql` y rutas solo de operador
+  `GET/POST /api/support/tickets/{id}/notes` (support_ops + AES, 9 → 7 → 8 → 3). laim_maintenance
+  anota en el ticket qué se envió al usuario desde «Claves y recuperación» (metadatos y la
+  referencia al mensaje del buzón soporte@laim.app, nunca la autorización ni el cuerpo) y el
+  técnico puede añadir una nota a mano. El usuario nunca las ve: ni el listado, ni el detalle, ni
+  los avisos. Hace falta aplicar la 038 antes del Update. Suben `version_laimweb`,
+  `version_middleware`, `version_broker` y `version_backend_core` en el próximo Preparar.
+
 - **backend_core: manifiesto de actualización firmado y firma del número de serie** (LAIM
   pkg218, contrato C5 y C16, 2026-12-13).
   - `/check_last_version`: si laim_maintenance publicó

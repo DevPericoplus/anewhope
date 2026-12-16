@@ -165,6 +165,12 @@ async def support_patch_ticket(request: Request) -> Response:
     return await _handle_support(request, f"/laim/support/tickets/{ticket_id}")
 
 
+async def support_ticket_notes(request: Request) -> Response:
+    """Notas internas (GET lista, POST añade): solo laim_maintenance, cifrado."""
+    ticket_id = request.path_params.get("ticket_id")
+    return await _handle_support(request, f"/laim/support/tickets/{ticket_id}/notes")
+
+
 async def support_list_users(request: Request) -> Response:
     params = {}
     query = request.query_params.get("query")
