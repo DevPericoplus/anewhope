@@ -11,6 +11,11 @@ from typing import Any
 
 import httpx
 
+# Marca de una descarga de laim_qa que lee el árbol de QA de laim_product
+# (laim_maintenance internal/docs/Certificacion_real_de_parches.md § 20).
+# Es lo único de `source` que viaja hasta backend_core.
+QA_STAGING_SOURCE = "qa"
+
 USERS_PATH = "/users"
 TECNOLOGIAS_PATH = "/tecnologias"
 
@@ -1642,6 +1647,7 @@ class BrokerBackendClient:
         version: str,
         filename: str,
         plugin_name: str = "",
+        source: str = "",
     ) -> tuple[bytes, str | None]:
         """Descarga un artefacto laim_product desde el broker.
 
@@ -1656,6 +1662,9 @@ class BrokerBackendClient:
         )
         if plugin_name:
             url += f"&plugin_name={quote(plugin_name)}"
+        if source == QA_STAGING_SOURCE:
+            # Árbol de QA (laim_maintenance § 20): solo la marca «qa» viaja.
+            url += f"&source={QA_STAGING_SOURCE}"
         headers = self._build_headers()
         try:
             response = self._client.get(url, headers=headers, timeout=60.0)
@@ -1666,7 +1675,7 @@ class BrokerBackendClient:
                 f"Error descargando artefacto laim_product del broker: {exc}"
             ) from exc
 
-    def download_laim_product_notes(self, edition: str, version: str) -> tuple[bytes, str | None]:
+    def download_laim_product_notes(self, edition: str, version: str, source: str = "") -> tuple[bytes, str | None]:
         """Descarga las "Notas del parche" desde el broker.
 
         Devuelve (contenido, sha256) — ver interfacetocore.py:download_laim_product_notes.
@@ -1676,6 +1685,8 @@ class BrokerBackendClient:
             f"{self._base_url}/product/notes/download"
             f"?edition={quote(edition)}&version={quote(version)}"
         )
+        if source == QA_STAGING_SOURCE:
+            url += f"&source={QA_STAGING_SOURCE}"
         headers = self._build_headers()
         try:
             response = self._client.get(url, headers=headers, timeout=60.0)

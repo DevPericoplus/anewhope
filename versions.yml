@@ -13,9 +13,9 @@ version_global: 1.0.68
 # Incrementar con: python scripts/bump_service_version.py <servicio> --level fix|minor|major
 version_frontend: 0.8.33
 version_backoffice: 0.8.14
-version_middleware: 0.8.19
-version_broker: 0.8.15
-version_backend_core: 0.8.38
+version_middleware: 0.8.20
+version_broker: 0.8.16
+version_backend_core: 0.8.39
 version_backend_ia: 0.8.7
 version_fmanagement: 0.8.2
 version_laimweb: 0.13.2

@@ -4568,7 +4568,7 @@ def download_laim_product_endpoint(
     _require_session_for_advance(edition, session)
     try:
         content, sha256 = router.download_laim_product(
-            session, edition, artifact_type, platform, version, filename, plugin_name
+            session, edition, artifact_type, platform, version, filename, plugin_name, source
         )
         if source == "install-script":
             router.record_laim_auditoria_instalador(
@@ -4598,14 +4598,16 @@ def download_laim_product_endpoint(
 def download_laim_product_notes_endpoint(
     edition: str,
     version: str,
+    source: str = "",
     session: SessionContext | None = Depends(get_optional_session_context),
     router: RouterMiddleware = Depends(get_router_middleware),
 ):
     """Descarga las "Notas del parche" ya publicadas — llamado por laimweb
-    cuando necesita refrescar su caché (ver product_cache.py)."""
+    cuando necesita refrescar su caché (ver product_cache.py). `source=qa`:
+    árbol de QA (laim_maintenance § 20)."""
     _require_session_for_advance(edition, session)
     try:
-        content, sha256 = router.download_laim_product_notes(session, edition, version)
+        content, sha256 = router.download_laim_product_notes(session, edition, version, source)
         headers = {"Content-Disposition": f'attachment; filename="{version}.md"'}
         if sha256:
             headers["X-Content-SHA256"] = sha256

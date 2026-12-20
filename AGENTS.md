@@ -11517,6 +11517,41 @@ leída directamente del backend, fuente de verdad. `laim_maintenance` solo
 escribe en el storage del backend — nunca toca la caché del frontend
 directamente; laimweb decide cuándo refrescarla.
 
+### 37.3.1. Árbol de QA de laim_product (`source=qa`, 2026-12-20)
+
+Decisión del usuario (laim_maintenance
+`internal/docs/Certificacion_real_de_parches.md` § 20, opción A). La
+certificación de laim_qa (`laim_update_certify`) descarga el parche y las
+notas de N con `source=qa` del laimweb de silicon o dev, también **antes** del
+Upload, cuando todavía no están publicados. laim_maintenance los deja, por SSH
+(util01 → backend, `sudo -n bash -s`), en un árbol aparte:
+`<LAIM_PRODUCT_STORAGE>/.qa_staging/<edición>/patches/<plataforma>/<N>/<fichero>`
+y `…/.qa_staging/<edición>/patches/notes/<N>.md`, y los borra cuando termina la
+ejecución.
+
+- **Quién lo lee:** solo `backend_core` (`apicore.py`, `/product/download` con
+  `artifact_type=patch` y `/product/notes/download`), y solo con `source=qa` **y**
+  `LAIM_QA_STAGING` activo (`1`/`true`/`yes`/`on`). Esa variable solo la tienen
+  silicon y dev (`laim_qa_staging_enabled` de `anh_ansible_environments`);
+  **nunca pre**.
+- **Nunca cae al árbol real:** con `source=qa` y la variable, un parche o unas
+  notas que no están en el árbol de QA son 404. Sin la variable, `source=qa` se
+  ignora y todo es como antes. Instalador y paquete con `source=qa` siguen
+  saliendo del árbol real (la entrega del instalador de laim_qa ya los pide así).
+- **Nunca se publica:** otra raíz, así que ni `/product/list` ni
+  `check_last_version` (`latest`) lo ven, y el Upload de fmanagement (que
+  responde 409 a una versión que ya existe **antes** de mover `latest`) nunca
+  encuentra un resto de QA en el árbol real.
+- El sha256 de QA se calcula al vuelo (`FileSha256Cache`), nunca en
+  `product_file_checksums` (es del árbol publicado). laim_qa lo comprueba
+  contra el que le manda laim_maintenance.
+- **Middleware y broker** solo reenvían la marca `source=qa`
+  (`QA_STAGING_SOURCE`); cualquier otro `source` (p. ej. `install-script`, la
+  auditoría del script) se queda en el middleware.
+- Pruebas: `3_backend/tests/test_laim_product_qa_staging.py` y
+  `7_service_frontend/tests/test_laim_product_qa_source.py`. Quitar la guarda de
+  la variable, el «nunca cae al árbol real» o el filtro de la marca las rompe.
+
 ### 37.4. Auditoría de operaciones (instalación/actualización)
 
 La página Configuración → Auditoría y logs se retiró del menú de laimweb

@@ -4663,8 +4663,36 @@ def _laim_product_storage_base() -> Path:
     return Path(base)
 
 
-def _laim_product_leaf_dir(edition: str, artifact_type: str, platform: str, plugin_name: str = "") -> Path:
-    """basePath/edition/[plugins/<name>/]{installers|patches}/<platform segments>."""
+# Árbol de QA (laim_maintenance internal/docs/Certificacion_real_de_parches.md
+# § 20, opción A; usuario 2026-12-20): antes del Upload, laim_maintenance deja
+# el parche y las notas de N en <storage>/.qa_staging/<edición>/… de silicon o
+# dev (nunca pre). Solo una descarga con `source=qa` lo lee, solo si
+# LAIM_QA_STAGING está activo en el entorno, y entonces **solo** de ahí: nunca
+# cae al árbol real. Ni la lista ni check_last_version lo ven (otra raíz).
+_QA_STAGING_DIR = ".qa_staging"
+_QA_STAGING_SOURCE = "qa"
+_QA_STAGING_ARTIFACTS = {"patch"}
+
+
+def _qa_staging_enabled() -> bool:
+    return os.environ.get("LAIM_QA_STAGING", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _qa_staging_requested(source: str, artifact_type: str = "patch") -> bool:
+    """`source=qa` de un parche (o de las notas) con el árbol de QA activo."""
+    return source == _QA_STAGING_SOURCE and artifact_type in _QA_STAGING_ARTIFACTS and _qa_staging_enabled()
+
+
+def _laim_product_root(qa_staging: bool) -> Path:
+    base = _laim_product_storage_base()
+    return base / _QA_STAGING_DIR if qa_staging else base
+
+
+def _laim_product_leaf_dir(
+    edition: str, artifact_type: str, platform: str, plugin_name: str = "", qa_staging: bool = False
+) -> Path:
+    """basePath/edition/[plugins/<name>/]{installers|patches}/<platform segments>
+    (basePath/.qa_staging/… con qa_staging)."""
     if edition not in _LAIM_PRODUCT_EDITIONS:
         raise HTTPException(status_code=400, detail=f"Edición inválida: {edition!r}")
     if artifact_type not in _LAIM_PRODUCT_ARTIFACT_TYPES:
@@ -4676,7 +4704,7 @@ def _laim_product_leaf_dir(edition: str, artifact_type: str, platform: str, plug
     if artifact_type == "package" and (platform not in _LAIM_PACKAGE_EXTENSIONS or plugin_name):
         raise HTTPException(status_code=400, detail="Los paquetes solo existen para el núcleo en linux_deb/linux_rpm")
 
-    base = _laim_product_storage_base()
+    base = _laim_product_root(qa_staging)
     edition_root = (base / edition).resolve()
 
     leaf_dir = edition_root
@@ -4729,17 +4757,20 @@ def download_laim_product(
     version: str,
     filename: str,
     plugin_name: str = "",
+    source: str = "",
 ):
     """Descarga un instalador/parche ya publicado.
 
     Flujo: Middleware → Broker → Backend Core → Filesystem compartido con fmanagement.
+    Con `source=qa` y LAIM_QA_STAGING, un parche sale solo del árbol de QA.
     """
     from fastapi.responses import FileResponse
 
     if not _LAIM_PRODUCT_SAFE_SEGMENT.match(version) or not _LAIM_PRODUCT_SAFE_SEGMENT.match(filename):
         raise HTTPException(status_code=400, detail="version/filename inválidos")
 
-    leaf_dir = _laim_product_leaf_dir(edition, artifact_type, platform, plugin_name)
+    qa_staging = _qa_staging_requested(source, artifact_type)
+    leaf_dir = _laim_product_leaf_dir(edition, artifact_type, platform, plugin_name, qa_staging)
 
     # filepath resolution can still walk out of leaf_dir via ".." even though
     # _LAIM_PRODUCT_SAFE_SEGMENT allows "." — always re-check each resolved
@@ -4754,6 +4785,15 @@ def download_laim_product(
 
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="Artefacto no encontrado")
+
+    if qa_staging:
+        # Bytes de QA, de vida corta: su sha256 al vuelo (ruta, tamaño y
+        # mtime), nunca en product_file_checksums (es del árbol publicado).
+        sha = _patch_sha_cache.sha256(file_path)
+        qa_headers = {"X-Content-SHA256": sha} if sha else {}
+        return FileResponse(
+            path=str(file_path), filename=filename, media_type="application/octet-stream", headers=qa_headers
+        )
 
     # X-Content-SHA256: checksum de referencia (calculado y persistido la
     # primera vez que se sirve este fichero, reutilizado después) — para que
@@ -4778,13 +4818,14 @@ def download_laim_product(
     )
 
 
-def _laim_product_notes_leaf_dir(edition: str) -> Path:
+def _laim_product_notes_leaf_dir(edition: str, qa_staging: bool = False) -> Path:
     """basePath/edition/patches/notes — sin dimensión de plataforma/tipo de
-    artefacto/plugin, igual que fmanagement/product_notes.go:productNotesLeafDir."""
+    artefacto/plugin, igual que fmanagement/product_notes.go:productNotesLeafDir
+    (basePath/.qa_staging/… con qa_staging)."""
     if edition not in _LAIM_PRODUCT_EDITIONS:
         raise HTTPException(status_code=400, detail=f"Edición inválida: {edition!r}")
 
-    base = _laim_product_storage_base()
+    base = _laim_product_root(qa_staging)
     edition_root = (base / edition).resolve()
     leaf_dir = (edition_root / "patches" / "notes").resolve()
 
@@ -4794,7 +4835,7 @@ def _laim_product_notes_leaf_dir(edition: str) -> Path:
 
 
 @app.get("/product/notes/download", tags=["laim_product"])
-def download_laim_product_notes(edition: str, version: str):
+def download_laim_product_notes(edition: str, version: str, source: str = ""):
     """Descarga las "Notas del parche" (changelog extraído, ver
     patches.ExtractChangelogSection en laim_maintenance) ya publicadas.
 
@@ -4805,13 +4846,24 @@ def download_laim_product_notes(edition: str, version: str):
     if not _LAIM_PRODUCT_SAFE_SEGMENT.match(version):
         raise HTTPException(status_code=400, detail="version inválida")
 
-    leaf_dir = _laim_product_notes_leaf_dir(edition)
+    qa_staging = _qa_staging_requested(source)
+    leaf_dir = _laim_product_notes_leaf_dir(edition, qa_staging)
     file_path = (leaf_dir / f"{version}.md").resolve()
     if file_path.parent != leaf_dir:
         raise HTTPException(status_code=403, detail="Path security validation failed")
 
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="Notas de parche no encontradas")
+
+    from fastapi.responses import Response
+
+    if qa_staging:
+        sha = _patch_sha_cache.sha256(file_path)
+        return Response(
+            content=file_path.read_bytes(),
+            media_type="text/markdown; charset=utf-8",
+            headers={"X-Content-SHA256": sha} if sha else {},
+        )
 
     headers: dict[str, str] = {}
     try:
@@ -4822,8 +4874,6 @@ def download_laim_product_notes(edition: str, version: str):
         logging.getLogger(__name__).warning(
             "No se pudo calcular/persistir el checksum de %s: %s", file_path, exc
         )
-
-    from fastapi.responses import Response
 
     return Response(
         content=file_path.read_bytes(), media_type="text/markdown; charset=utf-8", headers=headers

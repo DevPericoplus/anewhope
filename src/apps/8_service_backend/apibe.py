@@ -4591,14 +4591,18 @@ def download_laim_product_endpoint(
     version: str,
     filename: str,
     plugin_name: str = "",
+    source: str = "",
     router: BrokerBackendRouter = Depends(get_router_broker),
 ):
     """Descarga un artefacto laim_product ya publicado.
 
     Flujo: Middleware → Broker → Backend Core → Filesystem
+    (`source=qa`: árbol de QA, laim_maintenance § 20).
     """
     try:
-        content, sha256 = router.download_laim_product(edition, artifact_type, platform, version, filename, plugin_name)
+        content, sha256 = router.download_laim_product(
+            edition, artifact_type, platform, version, filename, plugin_name, source
+        )
         headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
         if sha256:
             headers["X-Content-SHA256"] = sha256
@@ -4620,14 +4624,16 @@ def download_laim_product_endpoint(
 def download_laim_product_notes_endpoint(
     edition: str,
     version: str,
+    source: str = "",
     router: BrokerBackendRouter = Depends(get_router_broker),
 ):
     """Descarga las "Notas del parche" ya publicadas.
 
     Flujo: Middleware → Broker → Backend Core → Filesystem
+    (`source=qa`: árbol de QA, laim_maintenance § 20).
     """
     try:
-        content, sha256 = router.download_laim_product_notes(edition, version)
+        content, sha256 = router.download_laim_product_notes(edition, version, source)
         headers = {"Content-Disposition": f'attachment; filename="{version}.md"'}
         if sha256:
             headers["X-Content-SHA256"] = sha256

@@ -5830,8 +5830,10 @@ class RouterMiddleware:
         version: str,
         filename: str,
         plugin_name: str = "",
+        source: str = "",
     ) -> tuple[bytes, str | None]:
         """Descarga un artefacto laim_product via broker → backend core.
+        `source=qa`: el árbol de QA (laim_maintenance § 20); solo esa marca viaja.
 
         community_edition es pública (session=None); ver list_laim_product.
         Devuelve (contenido, sha256) — sha256 puede ser None (best-effort,
@@ -5847,7 +5849,7 @@ class RouterMiddleware:
 
         try:
             return self._broker_client.download_laim_product(
-                edition, artifact_type, platform, version, filename, plugin_name
+                edition, artifact_type, platform, version, filename, plugin_name, source
             )
         except BrokerBackendCommunicationError as exc:
             raise BusinessRuleError(
@@ -5859,6 +5861,7 @@ class RouterMiddleware:
         session: SessionContext | None,
         edition: str,
         version: str,
+        source: str = "",
     ) -> tuple[bytes, str | None]:
         """Descarga las "Notas del parche" via broker → backend core.
 
@@ -5875,7 +5878,7 @@ class RouterMiddleware:
         )
 
         try:
-            return self._broker_client.download_laim_product_notes(edition, version)
+            return self._broker_client.download_laim_product_notes(edition, version, source)
         except BrokerBackendCommunicationError as exc:
             raise BusinessRuleError(
                 f"Error descargando notas de parche: {exc}"
