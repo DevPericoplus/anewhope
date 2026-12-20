@@ -2261,29 +2261,31 @@ class BrokerBackendRouter:
         version: str,
         filename: str,
         plugin_name: str = "",
+        source: str = "",
     ) -> tuple[bytes, str | None]:
-        """Descarga un artefacto laim_product. Devuelve (contenido, sha256)."""
+        """Descarga un artefacto laim_product. Devuelve (contenido, sha256).
+        `source=qa`: el árbol de QA (laim_maintenance § 20), lo decide backend_core."""
         self._logger.info(
             "[%s] Descargando laim_product edition=%s artifact_type=%s platform=%s version=%s file=%s",
             self._client_app, edition, artifact_type, platform, version, filename,
         )
         try:
             return self._core_client.download_laim_product(
-                edition, artifact_type, platform, version, filename, plugin_name
+                edition, artifact_type, platform, version, filename, plugin_name, source
             )
         except CoreBackendCommunicationError as exc:
             raise BrokerBusinessError(
                 f"Error descargando laim_product: {str(exc)}"
             ) from exc
 
-    def download_laim_product_notes(self, edition: str, version: str) -> tuple[bytes, str | None]:
+    def download_laim_product_notes(self, edition: str, version: str, source: str = "") -> tuple[bytes, str | None]:
         """Descarga las "Notas del parche". Devuelve (contenido, sha256)."""
         self._logger.info(
             "[%s] Descargando notas de parche edition=%s version=%s",
             self._client_app, edition, version,
         )
         try:
-            return self._core_client.download_laim_product_notes(edition, version)
+            return self._core_client.download_laim_product_notes(edition, version, source)
         except CoreBackendCommunicationError as exc:
             raise BrokerBusinessError(
                 f"Error descargando notas de parche: {str(exc)}"
