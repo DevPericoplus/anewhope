@@ -63,7 +63,7 @@ class ParseAuditTest(unittest.TestCase):
             raw = json.dumps(event)
             self.assertNotIn("?q=", raw)  # la URI con query solo cifrada
             self.assertNotIn("<script>", raw)
-            self.assertEqual(set(event["uri_cifrada"]), {"v", "iv", "ct"})
+            self.assertEqual(set(event["uri_cifrada"]), {"v", "k", "iv", "ct"})
             self.assertIn(event["path"].split("/")[1] or "", decrypt(event["uri_cifrada"]))
             for rule in event["rules"]:
                 if rule["valor_cifrado"]:
@@ -206,7 +206,14 @@ class CompatibleWithBackendTest(unittest.TestCase):
         token = waf.mint_ingest_token(SECRET, 1_700_000_000)
         claims = mod.require_waf_ingest_caller(f"Bearer {token}", "nginx_monitor", "nginx_monitor", secret=SECRET, now=1_700_000_001)
         self.assertEqual(claims["operation"], "waf_ingest")
-        self.assertEqual(mod.decrypt_waf_value(waf.encrypt_value("valor", SECRET), SECRET), "valor")
+        env = waf.encrypt_value("valor", SECRET)
+        self.assertEqual(mod.decrypt_waf_value(env, SECRET), "valor")
+        self.assertEqual(env["k"], mod.key_fingerprint(SECRET))
+
+    def test_the_collector_uses_its_own_secret(self):
+        src = (Path(__file__).resolve().parent / "nginx_monitor" / "service.py").read_text(encoding="utf-8")
+        self.assertIn('os.environ.get("LAIM_WAF_SECRET", "")', src)
+        self.assertNotIn("LAIM_SUPPORT_SECRET", src)
 
 
 if __name__ == "__main__":

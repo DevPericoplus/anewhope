@@ -62,3 +62,24 @@ def test_value_is_encrypted_with_its_own_key() -> None:
     with pytest.raises(sup.SupportAuthError):
         sup.decrypt_support_payload(env, SECRET)
     assert waf.derive_waf_value_key(SECRET) != sup.derive_support_aes_key(SECRET)
+    assert env["k"] == waf.key_fingerprint(SECRET) and SECRET not in env["k"]
+
+
+def test_own_secret_and_rotation(monkeypatch) -> None:
+    waf = _load("laim_waf_auth_t4", "laim_waf_auth.py")
+    monkeypatch.setenv("LAIM_SUPPORT_SECRET", "soporte")
+    monkeypatch.delenv("LAIM_WAF_SECRET", raising=False)
+    monkeypatch.delenv("LAIM_WAF_SECRET_PREVIOUS", raising=False)
+    assert waf.waf_secret() == ""  # nunca cae al secreto de soporte
+    with pytest.raises(waf.WafAuthError):
+        waf.require_waf_ingest_caller("Bearer x", "nginx_monitor", "nginx_monitor")
+    monkeypatch.setenv("LAIM_WAF_SECRET", "nuevo")
+    monkeypatch.setenv("LAIM_WAF_SECRET_PREVIOUS", "viejo")
+    old_token = waf.mint_waf_ingest_token("viejo")
+    assert waf.require_waf_ingest_caller(f"Bearer {old_token}", "nginx_monitor", "nginx_monitor")["caller"] == "nginx_monitor"
+    with pytest.raises(waf.WafAuthError):
+        waf.require_waf_ingest_caller(f"Bearer {waf.mint_waf_ingest_token('otro')}", "nginx_monitor", "nginx_monitor")
+    value, k = waf.decrypt_with_any(waf.encrypt_waf_value("x", "viejo"), ["nuevo", "viejo"])
+    assert (value, k) == ("x", waf.key_fingerprint("viejo"))
+    with pytest.raises(waf.WafAuthError):
+        waf.decrypt_with_any(waf.encrypt_waf_value("x", "otro"), ["nuevo", "viejo"])

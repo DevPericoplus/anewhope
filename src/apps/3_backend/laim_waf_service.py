@@ -9,7 +9,9 @@ internal/docs/WAF_ModSecurity.md § 9):
   actividades de tratamiento);
 - el valor exacto del ataque se guarda TODO, también si casó en un campo de
   contraseña, token, Authorization o cookie («no perder detalles»), cifrado en
-  reposo (lo cifra el colector con laim_waf_auth.encrypt_waf_value). Solo se
+  reposo con el secreto PROPIO del WAF (LAIM_WAF_SECRET; lo cifra el colector
+  con laim_waf_auth.encrypt_waf_value). Rotación: LAIM_WAF_SECRET_PREVIOUS y
+  reencrypt() (por lotes, idempotente, sin perder un valor). Solo se
   descifra en el detalle de un evento que una persona abre en laim_maintenance
   (event_detail); nunca en listados, agregados ni logs;
 - sin purga automática; lista negra y solicitudes con alta y baja lógicas;
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import importlib.util
 import ipaddress
+import json
 import logging
 import re
 import sys
@@ -112,7 +115,7 @@ def _ts(raw: Any) -> str:
 def _envelope(raw: Any) -> dict[str, str] | None:
     if raw in (None, "", {}):
         return None
-    if not isinstance(raw, dict) or set(raw) != {"v", "iv", "ct"}:
+    if not isinstance(raw, dict) or not {"v", "iv", "ct"} <= set(raw) <= {"v", "k", "iv", "ct"}:
         raise WafValidationError("el valor del ataque tiene que llegar cifrado")
     iv, ct = str(raw["iv"]), str(raw["ct"])
     if raw["v"] != "1" or not _B64.match(iv) or not _B64.match(ct) or len(ct) > MAX_ENVELOPE:
@@ -215,7 +218,7 @@ def _motivo(raw: Any) -> str:
 
 class LaimWafService:
     def __init__(self, repository: Any | None = None, secret_fn: Callable[[], str] | None = None,
-                 decrypt_fn: Callable[[dict, str], str] | None = None) -> None:
+                 previous_fn: Callable[[], str] | None = None, auth: Any | None = None) -> None:
         if repository is None:
             repo_mod = _load_module("src/2_shared_application/adapters/laim_waf_repository.py", "laim_waf_repository_svc")
             session_mod = _load_module(
@@ -224,13 +227,24 @@ class LaimWafService:
             storage = _load_module("src/apps/3_backend/4_infrastructure/persistence/storage_adapter.py", "laim_storage_waf")
             engine = session_mod.create_laim_session_engine(storage.load_laim_mariadb_settings())
             repository = repo_mod.LaimWafRepository(engine)
-        if secret_fn is None or decrypt_fn is None:
+        if auth is None:
             auth = _load_module("src/2_shared_application/security/laim_waf_auth.py", "laim_waf_auth_svc")
-            secret_fn = secret_fn or auth.waf_secret
-            decrypt_fn = decrypt_fn or auth.decrypt_waf_value
+        self._auth = auth
         self._repo = repository
-        self._secret = secret_fn
-        self._decrypt = decrypt_fn
+        self._secret = secret_fn or auth.waf_secret
+        self._previous = previous_fn or auth.waf_previous_secret
+
+    def _secrets(self) -> list[str]:
+        return [s for s in (self._secret(), self._previous()) if s]
+
+    def _key_of(self, envelope: dict[str, str] | None) -> str:
+        """Huella de la clave que descifra el sobre ('' si ninguna)."""
+        if envelope is None:
+            return ""
+        try:
+            return self._auth.decrypt_with_any(envelope, self._secrets())[1]
+        except Exception:  # noqa: BLE001
+            return ""
 
     # --- ingesta ----------------------------------------------------------------
     def ingest(self, payload: Any) -> dict[str, Any]:
@@ -240,7 +254,7 @@ class LaimWafService:
         events = payload.get("events")
         if not isinstance(events, list) or len(events) > MAX_BATCH:
             raise WafValidationError(f"events tiene que ser una lista de ≤ {MAX_BATCH}")
-        stored = duplicates = rejected = 0
+        stored = duplicates = rejected = unreadable = 0
         reasons: list[str] = []
         for raw in events:
             try:
@@ -249,12 +263,19 @@ class LaimWafService:
                 rejected += 1
                 reasons.append(str(exc))
                 continue
+            # Se guarda siempre (nunca se pierde un valor); la huella dice con
+            # qué clave se descifra, o vacía si con ninguna (se informa).
+            event["uri_clave"] = self._key_of(event.get("uri_cifrada"))
+            for rule in event["rules"]:
+                rule["valor_clave"] = self._key_of(rule.get("valor_cifrado"))
+                if rule.get("valor_cifrado") and not rule["valor_clave"]:
+                    unreadable += 1
             if self._repo.insert_event(entorno, event):
                 stored += 1
             else:
                 duplicates += 1
         return {"success": True, "stored": stored, "duplicates": duplicates, "rejected": rejected,
-                "reasons": sorted(set(reasons))[:10]}
+                "unreadable_values": unreadable, "reasons": sorted(set(reasons))[:10]}
 
     # --- lectura ----------------------------------------------------------------
     def list_events(self, entorno: Any, filters: dict[str, Any], limit: Any = 200, before_id: Any = None) -> dict[str, Any]:
@@ -269,24 +290,21 @@ class LaimWafService:
         event = self._repo.get_event(_entorno(entorno), _int(event_id))
         if event is None:
             return {"success": False, "error": "evento no encontrado", "http_status": 404}
-        secret = self._secret()
-        uri_env = event.pop("uri_cifrada", None)
-        event["uri"] = None
-        if uri_env is not None and secret:
+        secrets = self._secrets()
+
+        def plain(envelope):
             try:
-                event["uri"] = self._decrypt(uri_env, secret)
-            except Exception:
-                event["uri"] = None
+                return self._auth.decrypt_with_any(envelope, secrets)[0]
+            except Exception:  # noqa: BLE001
+                return None
+
+        uri_env = event.pop("uri_cifrada", None)
+        event["uri"] = plain(uri_env) if uri_env is not None else None
         for rule in event["rules"]:
             envelope = rule.pop("valor_cifrado", None)
-            rule["valor"] = None
-            rule["valor_legible"] = envelope is None
-            if envelope is not None and secret:
-                try:
-                    rule["valor"] = self._decrypt(envelope, secret)
-                    rule["valor_legible"] = True
-                except Exception:
-                    rule["valor_legible"] = False
+            rule.pop("valor_clave", None)
+            rule["valor"] = plain(envelope) if envelope is not None else None
+            rule["valor_legible"] = envelope is None or rule["valor"] is not None
         return {"success": True, "event": event}
 
     def attackers(self, entorno: Any, days: Any = 30, limit: Any = 100) -> dict[str, Any]:
@@ -425,6 +443,85 @@ class LaimWafService:
         if row is None:
             return {"success": False, "error": "cambio no encontrado", "http_status": 404}
         return {"success": True, "change": row}
+
+
+# --- Rotación del secreto del WAF (usuario, 2026-12-22) ------------------------------
+REENCRYPT_BATCH = 200
+
+
+def rotation_status(svc: "LaimWafService") -> dict[str, Any]:
+    """Cuántos valores hay con la clave actual, la anterior y ninguna."""
+    auth = svc._auth
+    cur = auth.key_fingerprint(svc._secret())
+    prev = auth.key_fingerprint(svc._previous())
+    counts = {"actual": 0, "anterior": 0, "otra": 0}
+    for per_key in svc._repo.key_counts().values():
+        for key, n in per_key.items():
+            if key and key == cur:
+                counts["actual"] += n
+            elif key and key == prev:
+                counts["anterior"] += n
+            else:
+                counts["otra"] += n
+    if not cur:
+        text = "LAIM_WAF_SECRET no está configurado en backend_core."
+    elif counts["anterior"] or counts["otra"]:
+        text = (f"{counts['actual']} valores con el secreto actual, {counts['anterior']} con el anterior"
+                f" y {counts['otra']} sin clave conocida: «Re-cifrar con el secreto nuevo».")
+    else:
+        text = f"Los {counts['actual']} valores están cifrados con el secreto actual."
+        if prev:
+            text += " Ya se puede vaciar laim_waf_secret_previous y desplegar backend_core."
+    return {"success": True, **counts, "previous_configured": bool(prev), "text": text}
+
+
+def reencrypt(svc: "LaimWafService", batch: int = REENCRYPT_BATCH, max_batches: int = 50) -> dict[str, Any]:
+    """Re-cifra con el secreto actual todo valor que no lo esté.
+
+    Por lotes y por id (reanudable: lo hecho ya tiene la clave actual e
+    idempotente: cada UPDATE exige el valor leído). Un valor que no descifra
+    ni el actual ni el anterior NO se toca y se informa.
+    """
+    auth = svc._auth
+    cur_secret = svc._secret()
+    if not cur_secret:
+        raise WafValidationError("LAIM_WAF_SECRET no está configurado en backend_core")
+    cur = auth.key_fingerprint(cur_secret)
+    secrets = svc._secrets()
+    done = relabeled = failed = raced = 0
+    failed_ids: list[str] = []
+    batches = 0
+    for kind in ("regla", "uri"):
+        after = 0
+        while batches < max_batches:
+            rows = svc._repo.cipher_batch(kind, cur, after, batch)
+            if not rows:
+                break
+            batches += 1
+            for row_id, raw in rows:
+                after = row_id
+                try:
+                    envelope = json.loads(raw)
+                    value, fp = auth.decrypt_with_any(envelope, secrets)
+                except Exception:  # noqa: BLE001
+                    failed += 1
+                    if len(failed_ids) < 20:
+                        failed_ids.append(f"{kind}:{row_id}")
+                    continue
+                if fp == cur:
+                    ok = svc._repo.set_cipher(kind, row_id, envelope, cur, raw)
+                    relabeled += 1 if ok else 0
+                else:
+                    ok = svc._repo.set_cipher(kind, row_id, auth.encrypt_waf_value(value, cur_secret), cur, raw)
+                    done += 1 if ok else 0
+                raced += 0 if ok else 1
+    status = rotation_status(svc)
+    pending = status["anterior"] + status["otra"]
+    return {"success": True, "reencrypted": done, "relabeled": relabeled, "unreadable": failed,
+            "unreadable_ids": failed_ids, "changed_meanwhile": raced, "pending": pending,
+            "complete": pending == failed and batches < max_batches, "status": status,
+            "text": (f"Re-cifrados {done}; {relabeled} ya tenían el secreto actual; "
+                     f"{failed} no se descifran con ninguno de los dos y no se han tocado; quedan {pending}.")}
 
 
 # --- GeoIP con caché por red (decisión 10 del usuario, 2026-12-22) -----------------

@@ -37,7 +37,7 @@ SQLITE_DDL = [
        rir TEXT NOT NULL DEFAULT '', handle TEXT NOT NULL DEFAULT '', nombre TEXT NOT NULL DEFAULT '',
        fuente TEXT NOT NULL, consultado_en TEXT DEFAULT CURRENT_TIMESTAMP)""",
     """CREATE TABLE laim_waf_events (id INTEGER PRIMARY KEY AUTOINCREMENT, entorno TEXT NOT NULL, rid TEXT NOT NULL,
-       ts TEXT NOT NULL, app TEXT NOT NULL, host TEXT, port INTEGER, method TEXT, path TEXT, uri_cifrada TEXT, status INTEGER,
+       ts TEXT NOT NULL, app TEXT NOT NULL, host TEXT, port INTEGER, method TEXT, path TEXT, uri_cifrada TEXT, uri_clave TEXT NOT NULL DEFAULT '', status INTEGER,
        accion TEXT NOT NULL CHECK (accion IN ('bloqueada','sospechosa')),
        origen TEXT NOT NULL CHECK (origen IN ('modsecurity','lista_negra')), motor TEXT, reglas_sha256 TEXT,
        ip TEXT NOT NULL, visitor TEXT, pais TEXT, red_id INTEGER REFERENCES laim_waf_networks(id),
@@ -46,7 +46,7 @@ SQLITE_DDL = [
     """CREATE TABLE laim_waf_event_rules (id INTEGER PRIMARY KEY AUTOINCREMENT,
        event_id INTEGER NOT NULL REFERENCES laim_waf_events(id) ON DELETE CASCADE, rule_id INTEGER NOT NULL,
        mensaje TEXT, severidad TEXT, tags TEXT, fase INTEGER, fichero TEXT, variable TEXT, campo_sensible INTEGER,
-       valor_cifrado TEXT, valor_sha256 TEXT, valor_longitud INTEGER)""",
+       valor_cifrado TEXT, valor_clave TEXT NOT NULL DEFAULT '', valor_sha256 TEXT, valor_longitud INTEGER)""",
     """CREATE TABLE laim_waf_blocklist (id INTEGER PRIMARY KEY AUTOINCREMENT, entorno TEXT NOT NULL, cidr TEXT NOT NULL,
        motivo TEXT NOT NULL, alta_por TEXT NOT NULL, alta_en TEXT DEFAULT CURRENT_TIMESTAMP, activa INTEGER NOT NULL DEFAULT 1,
        baja_por TEXT, baja_en TEXT, baja_motivo TEXT, evento_id INTEGER, solicitud_id INTEGER)""",
@@ -76,7 +76,7 @@ def repo():
 
 @pytest.fixture
 def svc(repo):
-    return svc_mod.LaimWafService(repository=repo, secret_fn=lambda: SECRET, decrypt_fn=auth.decrypt_waf_value)
+    return svc_mod.LaimWafService(repository=repo, secret_fn=lambda: SECRET, previous_fn=lambda: "", auth=auth)
 
 
 def _event(rid="r1", ip="203.0.113.7", accion="sospechosa", value="' OR 1=1--", **over):
@@ -219,3 +219,34 @@ def test_geo_resolves_once_per_network_and_never_blocks(repo, svc):
     by_ip = {e["ip"]: e["pais"] for e in svc.list_events("pre", {})["events"]}
     assert by_ip == {"45.33.32.7": "US", "45.33.32.99": "US", "192.168.64.10": "ZZ", "81.2.69.160": None}
     assert repo.pending_geo_ips(10) == ["81.2.69.160"]
+
+
+def test_rotation_reencrypts_everything_and_never_loses_a_value(repo):
+    old = svc_mod.LaimWafService(repository=repo, secret_fn=lambda: "viejo", previous_fn=lambda: "", auth=auth)
+    for i in range(5):
+        ev = _event(rid=f"rot{i}", value=f"valor-{i}")
+        ev["rules"][0]["valor_cifrado"] = auth.encrypt_waf_value(f"valor-{i}", "viejo")
+        ev["uri_cifrada"] = auth.encrypt_waf_value(f"/x?i={i}", "viejo")
+        old.ingest({"entorno": "pre", "events": [ev]})
+    lost = _event(rid="perdido")
+    lost["rules"][0]["valor_cifrado"] = auth.encrypt_waf_value("de otro secreto", "otro")
+    lost["uri_cifrada"] = auth.encrypt_waf_value("/y", "viejo")
+    out = old.ingest({"entorno": "pre", "events": [lost]})
+    assert out["stored"] == 1 and out["unreadable_values"] == 1  # se guarda igual y se informa
+
+    new = svc_mod.LaimWafService(repository=repo, secret_fn=lambda: "nuevo", previous_fn=lambda: "viejo", auth=auth)
+    before = svc_mod.rotation_status(new)
+    assert (before["actual"], before["anterior"], before["otra"]) == (0, 11, 1)
+    first = svc_mod.reencrypt(new, batch=2, max_batches=3)
+    assert first["complete"] is False and first["reencrypted"] == 5
+    second = svc_mod.reencrypt(new, batch=2, max_batches=50)
+    assert second["reencrypted"] == 6 and second["unreadable"] == 1 and second["unreadable_ids"]
+    after = svc_mod.rotation_status(new)
+    assert (after["actual"], after["anterior"], after["otra"]) == (11, 0, 1)
+    again = svc_mod.reencrypt(new)
+    assert again["reencrypted"] == 0 and again["unreadable"] == 1  # idempotente
+    only_new = svc_mod.LaimWafService(repository=repo, secret_fn=lambda: "nuevo", previous_fn=lambda: "", auth=auth)
+    ids = [e["id"] for e in only_new.list_events("pre", {})["events"]]
+    values = sorted(r["valor"] for i in ids for r in only_new.event_detail("pre", i)["event"]["rules"] if r["valor"])
+    assert values == [f"valor-{i}" for i in range(5)]
+    assert all(only_new.event_detail("pre", i)["event"]["uri"] for i in ids)

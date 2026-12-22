@@ -3,10 +3,16 @@
 Decisión del usuario (2026-12-22): los ataques que ve ModSecurity se guardan
 en la base de datos de cada entorno siguiendo el flujo de anewhope. El
 colector (src/apps/10_nginx_monitor) firma cada lote con un JWT HS256 de
-5 minutos derivado del mismo secreto del canal de soporte
-(LAIM_SUPPORT_SECRET), pero con otra operación (waf_ingest) y otro caller
-(nginx_monitor): un token de soporte nunca ingesta y uno de ingesta nunca abre
-las rutas de soporte.
+5 minutos derivado del secreto propio del WAF, con su
+operación (waf_ingest) y su caller (nginx_monitor): un token de soporte nunca
+ingesta y uno de ingesta nunca abre las rutas de soporte.
+
+Secreto PROPIO (usuario, 2026-12-22): LAIM_WAF_SECRET, distinto de
+LAIM_SUPPORT_SECRET; laim_maintenance no lo tiene. Durante una rotación,
+LAIM_WAF_SECRET_PREVIOUS guarda el anterior: la ingesta acepta los dos y el
+descifrado prueba el actual y luego el anterior. Cada sobre lleva «k», la
+huella de su clave (12 hex del sha256 de la clave derivada; no revela nada),
+para contar cuántos valores siguen con la clave anterior y re-cifrarlos.
 
 El valor exacto que usó el ataque (parte H del registro de auditoría) viaja y
 se guarda cifrado con AES-256-GCM y una clave propia (HKDF info
@@ -47,7 +53,20 @@ class WafAuthError(Exception):
 
 
 def waf_secret() -> str:
-    return _support.support_secret()
+    """Secreto actual del WAF (nunca el de soporte)."""
+    return (os.environ.get("LAIM_WAF_SECRET") or "").strip()
+
+
+def waf_previous_secret() -> str:
+    """Secreto anterior, solo durante una rotación (vacío fuera de ella)."""
+    return (os.environ.get("LAIM_WAF_SECRET_PREVIOUS") or "").strip()
+
+
+def key_fingerprint(secret: str) -> str:
+    """Huella de la clave de valores de un secreto (no revela el secreto)."""
+    if not secret:
+        return ""
+    return hashlib.sha256(derive_waf_value_key(secret)).hexdigest()[:12]
 
 
 def derive_waf_value_key(secret: str) -> bytes:
@@ -106,7 +125,12 @@ def require_waf_ingest_caller(
     now: int | None = None,
 ) -> dict[str, Any]:
     """Puerta única de la ingesta: JWT + X-Laim-Caller + X-Client-App = nginx_monitor."""
-    resolved = secret if secret is not None else waf_secret()
+    if secret is not None:
+        candidates = [secret]
+    else:
+        candidates = [c for c in (waf_secret(), waf_previous_secret()) if c]
+    if not candidates:
+        raise WafAuthError("LAIM_WAF_SECRET no configurado")
     if (caller_header or "").strip() != WAF_CALLER:
         raise WafAuthError("X-Laim-Caller no permitido")
     if (client_app or "").strip().lower() != WAF_CALLER:
@@ -115,13 +139,20 @@ def require_waf_ingest_caller(
         token = _support.extract_bearer(authorization)
     except _support.SupportAuthError as exc:
         raise WafAuthError(str(exc)) from exc
-    return verify_waf_ingest_token(token, resolved, now=now)
+    last: WafAuthError | None = None
+    for candidate in candidates:  # durante una rotación, el colector puede firmar con el anterior
+        try:
+            return verify_waf_ingest_token(token, candidate, now=now)
+        except WafAuthError as exc:
+            last = exc
+    raise last if last else WafAuthError("token inválido")
 
 
 def encrypt_waf_value(value: str, secret: str) -> dict[str, str]:
     nonce = os.urandom(12)
     ct = AESGCM(derive_waf_value_key(secret)).encrypt(nonce, value.encode("utf-8"), None)
-    return {"v": "1", "iv": base64.b64encode(nonce).decode("ascii"), "ct": base64.b64encode(ct).decode("ascii")}
+    return {"v": "1", "k": key_fingerprint(secret), "iv": base64.b64encode(nonce).decode("ascii"),
+            "ct": base64.b64encode(ct).decode("ascii")}
 
 
 def decrypt_waf_value(envelope: dict[str, Any], secret: str) -> str:
@@ -131,3 +162,18 @@ def decrypt_waf_value(envelope: dict[str, Any], secret: str) -> str:
         return AESGCM(derive_waf_value_key(secret)).decrypt(nonce, ct, None).decode("utf-8")
     except Exception as exc:
         raise WafAuthError("no se pudo descifrar el valor") from exc
+
+
+def decrypt_with_any(envelope: dict[str, Any], secrets: list[str]) -> tuple[str, str]:
+    """Descifra con el primer secreto que valga. Devuelve (valor, huella).
+
+    WafAuthError si no vale ninguno (el valor no se toca ni se pierde).
+    """
+    for secret in secrets:
+        if not secret:
+            continue
+        try:
+            return decrypt_waf_value(envelope, secret), key_fingerprint(secret)
+        except WafAuthError:
+            continue
+    raise WafAuthError("ningún secreto del WAF descifra el valor")

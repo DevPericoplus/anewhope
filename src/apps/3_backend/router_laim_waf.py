@@ -2,6 +2,8 @@
 
 - POST /laim/waf/events: ingesta del colector nginx_monitor
   (operation=waf_ingest, caller nginx_monitor; laim_waf_auth).
+- /laim/support/waf/rotation[/reencrypt]: estado y re-cifrado tras rotar
+  LAIM_WAF_SECRET (laim_maintenance nunca tiene el secreto del WAF).
 - /laim/support/waf/*: lectura y gestión para laim_maintenance (support_ops,
   el mismo canal que Usuarios y Registro: util01 → laimweb:8010 → middleware →
   broker → aquí). El valor del ataque solo sale descifrado en
@@ -178,6 +180,20 @@ def request_block(payload: dict[str, Any], authorization: Auth = None, caller: C
 def resolve_request(req_id: int, payload: dict[str, Any], authorization: Auth = None, caller: Caller = None, client_app: ClientApp = None) -> dict[str, Any]:
     _support_guard(authorization, caller, client_app)
     return _call(get_waf_service().resolve_request, req_id, payload)
+
+
+@router.get("/rotation")
+def rotation(authorization: Auth = None, caller: Caller = None, client_app: ClientApp = None) -> dict[str, Any]:
+    _support_guard(authorization, caller, client_app)
+    return _call(_svc_mod.rotation_status, get_waf_service())
+
+
+@router.post("/rotation/reencrypt")
+def rotation_reencrypt(payload: dict[str, Any], authorization: Auth = None, caller: Caller = None, client_app: ClientApp = None) -> dict[str, Any]:
+    _support_guard(authorization, caller, client_app)
+    if payload.get("confirm") is not True:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail='re-cifrar necesita {"confirm": true}')
+    return _call(_svc_mod.reencrypt, get_waf_service())
 
 
 @router.get("/mode-changes")

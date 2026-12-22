@@ -11,8 +11,9 @@
 --     considerando 49; consta en el registro de actividades de tratamiento y
 --     en la política de privacidad de laim.app y getmylllm.com);
 --   - el valor exacto que usó el ataque SÍ se guarda, cifrado en reposo
---     (AES-256-GCM, clave HKDF-SHA256 del secreto del canal con info
---     «laim-waf-value-v1»): lo cifra el colector antes de enviarlo y solo
+--     (AES-256-GCM, clave HKDF-SHA256 del secreto PROPIO del WAF,
+--     LAIM_WAF_SECRET, con info «laim-waf-value-v1»; nunca el de soporte):
+--     lo cifra el colector antes de enviarlo y solo
 --     backend_core lo descifra para la ruta de detalle del operador;
 --   - SIN purga automática: las purgas serán selectivas y tras backup;
 --   - lista negra de IPs/redes y solicitudes de bloqueo con alta y baja
@@ -21,6 +22,10 @@
 --     cuándo, modo, entorno, commit y build de Apply_WAF_Rules;
 --   - GeoIP con caché por red: las IPs de una red heredan su país.
 --
+-- Rotación del secreto: valor_clave / uri_clave guardan la huella de la clave
+-- que cifró cada valor; backend_core re-cifra por lotes con el secreto nuevo
+-- (POST /laim/support/waf/rotation/reencrypt) y nunca toca un valor que no
+-- descifra con ninguno de los dos.
 -- Solo la escriben backend_core (ingesta del colector nginx_monitor con
 -- operation=waf_ingest) y las rutas de operador (support_ops desde
 -- laim_maintenance). Idempotente (CREATE TABLE IF NOT EXISTS).
@@ -58,6 +63,7 @@ CREATE TABLE IF NOT EXISTS `laim_waf_events` (
   `path` varchar(512) NOT NULL DEFAULT '' COMMENT 'Sin query',
   `uri_cifrada` text DEFAULT NULL
     COMMENT 'URI completa con la query (parte A del registro de auditoría), cifrada como el valor del ataque',
+  `uri_clave` varchar(16) NOT NULL DEFAULT '' COMMENT 'Huella de la clave que cifró uri_cifrada (rotación)',
   `status` smallint(6) NOT NULL DEFAULT 0,
   `accion` enum('bloqueada','sospechosa') NOT NULL,
   `origen` enum('modsecurity','lista_negra') NOT NULL,
@@ -96,6 +102,8 @@ CREATE TABLE IF NOT EXISTS `laim_waf_event_rules` (
   `campo_sensible` tinyint(1) NOT NULL DEFAULT 0
     COMMENT '1 si la variable es de credenciales (password, token, cookie…): pregunta abierta § 12',
   `valor_cifrado` text DEFAULT NULL COMMENT 'Sobre AES-256-GCM JSON {v,iv,ct}; nunca en claro',
+  `valor_clave` varchar(16) NOT NULL DEFAULT ''
+    COMMENT 'Huella de la clave (LAIM_WAF_SECRET) que cifró el valor; vacía = ningún secreto lo descifró',
   `valor_sha256` varchar(64) NOT NULL DEFAULT '',
   `valor_longitud` int(11) NOT NULL DEFAULT 0,
   PRIMARY KEY (`id`),
@@ -166,7 +174,7 @@ GRANT SELECT, INSERT, UPDATE ON `laim_core_db`.`laim_waf_networks` TO 'laim_writ
 GRANT SELECT ON `laim_core_db`.`laim_waf_events` TO 'laim_reader'@'localhost';
 GRANT SELECT, INSERT, UPDATE ON `laim_core_db`.`laim_waf_events` TO 'laim_writer'@'localhost';
 GRANT SELECT ON `laim_core_db`.`laim_waf_event_rules` TO 'laim_reader'@'localhost';
-GRANT SELECT, INSERT ON `laim_core_db`.`laim_waf_event_rules` TO 'laim_writer'@'localhost';
+GRANT SELECT, INSERT, UPDATE ON `laim_core_db`.`laim_waf_event_rules` TO 'laim_writer'@'localhost';
 GRANT SELECT ON `laim_core_db`.`laim_waf_blocklist` TO 'laim_reader'@'localhost';
 GRANT SELECT, INSERT, UPDATE ON `laim_core_db`.`laim_waf_blocklist` TO 'laim_writer'@'localhost';
 GRANT SELECT ON `laim_core_db`.`laim_waf_block_requests` TO 'laim_reader'@'localhost';
@@ -178,7 +186,7 @@ GRANT SELECT, INSERT, UPDATE ON `laim_core_db`.`laim_waf_networks` TO 'laim_writ
 GRANT SELECT ON `laim_core_db`.`laim_waf_events` TO 'laim_reader'@'%';
 GRANT SELECT, INSERT, UPDATE ON `laim_core_db`.`laim_waf_events` TO 'laim_writer'@'%';
 GRANT SELECT ON `laim_core_db`.`laim_waf_event_rules` TO 'laim_reader'@'%';
-GRANT SELECT, INSERT ON `laim_core_db`.`laim_waf_event_rules` TO 'laim_writer'@'%';
+GRANT SELECT, INSERT, UPDATE ON `laim_core_db`.`laim_waf_event_rules` TO 'laim_writer'@'%';
 GRANT SELECT ON `laim_core_db`.`laim_waf_blocklist` TO 'laim_reader'@'%';
 GRANT SELECT, INSERT, UPDATE ON `laim_core_db`.`laim_waf_blocklist` TO 'laim_writer'@'%';
 GRANT SELECT ON `laim_core_db`.`laim_waf_block_requests` TO 'laim_reader'@'%';

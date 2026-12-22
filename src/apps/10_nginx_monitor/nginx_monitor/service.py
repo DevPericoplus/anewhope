@@ -149,7 +149,7 @@ def follow_waf(conn, pos: int, log: str | None = None, offset_path: str | None =
     """
     log = log or WAF_LOG
     offset_path = offset_path or _waf_offset_path()
-    secret = secret if secret is not None else os.environ.get("LAIM_SUPPORT_SECRET", "")
+    secret = secret if secret is not None else os.environ.get("LAIM_WAF_SECRET", "")
     if not log or not os.path.exists(log):
         return pos
     if not secret:
@@ -180,7 +180,7 @@ def send_waf(conn, sink: str | None = None, secret: str | None = None, environme
              now: float | None = None, opener=urllib.request.urlopen) -> dict:
     """Entrega un lote a middleware (→ broker → backend_core). Reintenta si falla."""
     sink = sink if sink is not None else WAF_SINK
-    secret = secret if secret is not None else os.environ.get("LAIM_SUPPORT_SECRET", "")
+    secret = secret if secret is not None else os.environ.get("LAIM_WAF_SECRET", "")
     environment = environment if environment is not None else ENVIRONMENT
     now = now if now is not None else time.time()
     if not sink or not secret or not environment:

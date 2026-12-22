@@ -53,6 +53,7 @@ class LaimWafRepository:
             "motor", "reglas_sha256", "ip", "visitor", "categoria", "anomalia")}
         params["entorno"] = entorno
         params["uri_cifrada"] = json.dumps(event["uri_cifrada"]) if event.get("uri_cifrada") else None
+        params["uri_clave"] = event.get("uri_clave", "")
         try:
             with self._engine.begin() as conn:
                 net = self._network_for(conn, event.get("ip_version", 4), event.get("ip_bytes", b""))
@@ -60,9 +61,9 @@ class LaimWafRepository:
                 params["red_id"] = net["id"] if net else None
                 result = conn.execute(
                     text(
-                        "INSERT INTO laim_waf_events (entorno, rid, ts, app, host, port, method, path, uri_cifrada, status, "
+                        "INSERT INTO laim_waf_events (entorno, rid, ts, app, host, port, method, path, uri_cifrada, uri_clave, status, "
                         "accion, origen, motor, reglas_sha256, ip, visitor, pais, red_id, categoria, anomalia) "
-                        "VALUES (:entorno, :rid, :ts, :app, :host, :port, :method, :path, :uri_cifrada, :status, :accion, "
+                        "VALUES (:entorno, :rid, :ts, :app, :host, :port, :method, :path, :uri_cifrada, :uri_clave, :status, :accion, "
                         ":origen, :motor, :reglas_sha256, :ip, :visitor, :pais, :red_id, :categoria, :anomalia)"
                     ),
                     params,
@@ -72,9 +73,9 @@ class LaimWafRepository:
                     conn.execute(
                         text(
                             "INSERT INTO laim_waf_event_rules (event_id, rule_id, mensaje, severidad, tags, fase, "
-                            "fichero, variable, campo_sensible, valor_cifrado, valor_sha256, valor_longitud) "
+                            "fichero, variable, campo_sensible, valor_cifrado, valor_clave, valor_sha256, valor_longitud) "
                             "VALUES (:event_id, :rule_id, :mensaje, :severidad, :tags, :fase, :fichero, :variable, "
-                            ":campo_sensible, :valor_cifrado, :valor_sha256, :valor_longitud)"
+                            ":campo_sensible, :valor_cifrado, :valor_clave, :valor_sha256, :valor_longitud)"
                         ),
                         {
                             "event_id": event_id,
@@ -87,6 +88,7 @@ class LaimWafRepository:
                             "variable": rule["variable"],
                             "campo_sensible": 1 if rule["campo_sensible"] else 0,
                             "valor_cifrado": json.dumps(rule["valor_cifrado"]) if rule.get("valor_cifrado") else None,
+                            "valor_clave": rule.get("valor_clave", ""),
                             "valor_sha256": rule["valor_sha256"],
                             "valor_longitud": rule["valor_longitud"],
                         },
@@ -369,3 +371,43 @@ class LaimWafRepository:
                 params,
             )
         return int(result.rowcount or 0)
+
+    # --- rotación del secreto del WAF ------------------------------------------------
+    _CIPHER_TABLES = {
+        "regla": ("laim_waf_event_rules", "valor_cifrado", "valor_clave"),
+        "uri": ("laim_waf_events", "uri_cifrada", "uri_clave"),
+    }
+
+    def key_counts(self) -> dict[str, dict[str, int]]:
+        """Cuántos valores cifrados hay con cada huella de clave."""
+        out: dict[str, dict[str, int]] = {}
+        with self._engine.connect() as conn:
+            for kind, (table, col, key) in self._CIPHER_TABLES.items():
+                rows = conn.execute(
+                    text(f"SELECT {key} AS k, COUNT(*) AS n FROM {table} WHERE {col} IS NOT NULL GROUP BY {key}")
+                )
+                out[kind] = {str(r.k or ""): int(r.n) for r in rows}
+        return out
+
+    def cipher_batch(self, kind: str, not_key: str, after_id: int, limit: int) -> list[tuple[int, str]]:
+        """Siguiente lote de valores que no tienen la clave not_key (por id)."""
+        table, col, key = self._CIPHER_TABLES[kind]
+        with self._engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    f"SELECT id, {col} AS v FROM {table} WHERE {col} IS NOT NULL AND {key} <> :k "
+                    f"AND id > :a ORDER BY id LIMIT :l"
+                ),
+                {"k": not_key, "a": int(after_id), "l": int(limit)},
+            )
+            return [(int(r.id), str(r.v)) for r in rows]
+
+    def set_cipher(self, kind: str, row_id: int, envelope: dict[str, Any], key_fp: str, expected: str) -> bool:
+        """Sustituye un valor solo si sigue siendo el que se leyó (idempotente)."""
+        table, col, key = self._CIPHER_TABLES[kind]
+        with self._engine.begin() as conn:
+            result = conn.execute(
+                text(f"UPDATE {table} SET {col} = :v, {key} = :k WHERE id = :id AND {col} = :old"),
+                {"v": json.dumps(envelope), "k": key_fp, "id": int(row_id), "old": expected},
+            )
+        return bool(result.rowcount)

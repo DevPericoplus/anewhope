@@ -10,7 +10,8 @@ internal/docs/WAF_ModSecurity.md § 9):
 - se guarda TODO el detalle, también si casó en una contraseña, un token,
   Authorization o una cookie («no perder detalles»): el valor de cada regla
   (data y match) y la URI completa con la query viajan cifrados con
-  AES-256-GCM (clave HKDF del secreto del canal, info laim-waf-value-v1). En
+  AES-256-GCM (clave HKDF del secreto PROPIO del WAF, LAIM_WAF_SECRET; info
+  laim-waf-value-v1; nunca el secreto de soporte). En
   claro solo quedan metadatos (id, mensaje, tags, variable). Nada de esto se
   escribe en el log del colector;
 - la IP del atacante va en claro; el visitante, HMAC con la sal del colector.
@@ -61,11 +62,13 @@ def hkdf_sha256(ikm: bytes, info: bytes, length: int = 32) -> bytes:
 
 
 def encrypt_value(value: str, secret: str) -> dict[str, str]:
-    """Mismo sobre que laim_waf_auth.encrypt_waf_value de anewhope."""
+    """Mismo sobre que laim_waf_auth.encrypt_waf_value de anewhope («k» es la
+    huella de la clave, para la rotación; no revela el secreto)."""
     key = hkdf_sha256(secret.encode("utf-8"), WAF_VALUE_INFO)
     nonce = os.urandom(12)
     ct = AESGCM(key).encrypt(nonce, value.encode("utf-8"), None)
-    return {"v": "1", "iv": base64.b64encode(nonce).decode("ascii"), "ct": base64.b64encode(ct).decode("ascii")}
+    return {"v": "1", "k": hashlib.sha256(key).hexdigest()[:12], "iv": base64.b64encode(nonce).decode("ascii"),
+            "ct": base64.b64encode(ct).decode("ascii")}
 
 
 def app_of(host: str, port: int, path: str) -> str:

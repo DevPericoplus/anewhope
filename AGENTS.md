@@ -320,6 +320,18 @@ Diseño y decisiones: laim_maintenance `internal/docs/WAF_ModSecurity.md`.
   `operation=waf_ingest`, `caller=nginx_monitor`
   (`2_shared_application/security/laim_waf_auth.py`): **nunca** vale un token de
   soporte para ingestar ni al revés.
+- **Secreto PROPIO** `LAIM_WAF_SECRET` (vault `laim_waf_secret` de
+  anh_ansible_environments, en el frontend para el colector y en el backend para
+  backend_core). **Nunca** `LAIM_SUPPORT_SECRET` para el WAF; laim_maintenance
+  **no** tiene el secreto del WAF: el descifrado lo hace backend_core y el valor
+  viaja en el sobre support_ops del detalle.
+- **Rotación**: `LAIM_WAF_SECRET_PREVIOUS` (solo en backend_core). La ingesta
+  acepta los dos; el descifrado prueba el actual y luego el anterior. Cada
+  sobre lleva `k` (huella de la clave) y la BD `valor_clave`/`uri_clave`.
+  `POST /laim/support/waf/rotation/reencrypt` (`{"confirm": true}`) re-cifra
+  por lotes, idempotente y reanudable; un valor que no descifra ninguno de los
+  dos **no se toca** y se informa. `GET /laim/support/waf/rotation` da cuántos
+  hay con cada clave.
 - Migración 039 (`laim_core_db`): eventos (`bloqueada`/`sospechosa`, IP en
   claro), reglas con el **valor del ataque cifrado** (AES-256-GCM, HKDF
   `laim-waf-value-v1`; también contraseñas, tokens y cookies: decisión del
