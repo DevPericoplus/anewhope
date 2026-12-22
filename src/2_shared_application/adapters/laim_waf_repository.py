@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import text
@@ -37,6 +38,11 @@ def _row(row: Any) -> dict[str, Any]:
             out[key] = value.strftime("%Y-%m-%dT%H:%M:%SZ")
         elif isinstance(value, (bytes, bytearray)):
             out[key] = bytes(value).hex()
+        elif isinstance(value, Decimal):
+            # SUM()/AVG() de MariaDB llegan como DECIMAL y el JSON los
+            # enviaba como texto: laim_maintenance no leía la lista de
+            # atacantes (silicon, 2026-12-22).
+            out[key] = int(value) if value == value.to_integral_value() else float(value)
     return out
 
 

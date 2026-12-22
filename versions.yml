@@ -15,7 +15,7 @@ version_frontend: 0.8.35
 version_backoffice: 0.8.14
 version_middleware: 0.8.21
 version_broker: 0.8.17
-version_backend_core: 0.8.40
+version_backend_core: 0.8.41
 version_backend_ia: 0.8.7
 version_fmanagement: 0.8.3
 version_laimweb: 0.13.4
