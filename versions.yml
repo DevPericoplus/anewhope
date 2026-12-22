@@ -6,21 +6,21 @@
 # parcial de un solo componente — para eso están las version_* de
 # abajo). Cada release global queda fijado, junto con la versión
 # exacta de cada componente en ese momento, en releases.yml.
-version_global: 1.0.69
+version_global: 1.0.70
 
 # App versions (fuente de verdad para imágenes Docker y despliegue selectivo)
 # Manifiesto de paths: infrastructure/docker/service_manifest.yml
 # Incrementar con: python scripts/bump_service_version.py <servicio> --level fix|minor|major
-version_frontend: 0.8.34
+version_frontend: 0.8.35
 version_backoffice: 0.8.14
-version_middleware: 0.8.20
-version_broker: 0.8.16
-version_backend_core: 0.8.39
+version_middleware: 0.8.21
+version_broker: 0.8.17
+version_backend_core: 0.8.40
 version_backend_ia: 0.8.7
 version_fmanagement: 0.8.3
-version_laimweb: 0.13.3
+version_laimweb: 0.13.4
 version_laim_forum: 0.7.24
-version_nginx_monitor: 0.2.0
+version_nginx_monitor: 0.2.1
 # WAF del nginx de publicación (src/apps/11_nginx_modsec): nginx 1.31.8,
 # ModSecurity 3.0.19, conector 1.0.6 y CRS 4.25.2 fijados en su Dockerfile.
 version_nginx_modsec: 0.1.0
