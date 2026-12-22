@@ -7,6 +7,7 @@ agregados por hora, 180.
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -69,8 +70,58 @@ def connect(path: str) -> sqlite3.Connection:
             mem_pct REAL NOT NULL
         )"""
     )
+    # Cola de entrega de eventos del WAF a backend_core (migración 039). Solo
+    # guarda lo que aún no se entregó; la fuente de verdad es MariaDB. Los
+    # valores del ataque ya llegan aquí cifrados.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS waf_outbox (
+            id INTEGER PRIMARY KEY,
+            event TEXT NOT NULL,
+            created TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            next_try REAL NOT NULL DEFAULT 0
+        )"""
+    )
     conn.commit()
     return conn
+
+
+def enqueue_waf(conn: sqlite3.Connection, events: list[dict]) -> None:
+    if not events:
+        return
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    with conn:
+        conn.executemany(
+            "INSERT INTO waf_outbox (event, created) VALUES (?, ?)",
+            [(json.dumps(e, separators=(",", ":")), now) for e in events],
+        )
+
+
+def due_waf(conn: sqlite3.Connection, now: float, limit: int = 200) -> list[tuple[int, dict]]:
+    rows = conn.execute(
+        "SELECT id, event FROM waf_outbox WHERE next_try <= ? ORDER BY id LIMIT ?", (now, limit)
+    ).fetchall()
+    return [(int(r["id"]), json.loads(r["event"])) for r in rows]
+
+
+def ack_waf(conn: sqlite3.Connection, ids: list[int]) -> None:
+    if ids:
+        with conn:
+            conn.executemany("DELETE FROM waf_outbox WHERE id = ?", [(i,) for i in ids])
+
+
+def retry_waf(conn: sqlite3.Connection, ids: list[int], now: float) -> None:
+    """Reintento con espera creciente (30 s, 60 s, … hasta 15 min). Nunca se descarta."""
+    with conn:
+        for i in ids:
+            row = conn.execute("SELECT attempts FROM waf_outbox WHERE id = ?", (i,)).fetchone()
+            attempts = (int(row["attempts"]) if row else 0) + 1
+            wait = min(900, 30 * (2 ** min(attempts - 1, 5)))
+            conn.execute("UPDATE waf_outbox SET attempts = ?, next_try = ? WHERE id = ?", (attempts, now + wait, i))
+
+
+def waf_backlog(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("SELECT COUNT(*) FROM waf_outbox").fetchone()[0])
 
 
 def insert_requests(conn: sqlite3.Connection, rows: list[dict]) -> None:

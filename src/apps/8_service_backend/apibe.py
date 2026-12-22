@@ -5792,6 +5792,46 @@ def laim_support_patch_user(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+# --- WAF (migración 039): ingesta del colector y gestión support_ops ----------
+@app.post("/laim/waf/events", tags=["laim-waf"])
+def laim_waf_ingest(
+    request: Request,
+    payload: dict[str, Any],
+    router: BrokerBackendRouter = Depends(get_router_broker),
+    authorization: Annotated[str | None, Header()] = None,
+) -> dict[str, Any]:
+    """Lote de eventos del WAF; backend_core valida el JWT waf_ingest."""
+    _support_context(router, authorization, None)
+    try:
+        return router.laim_support_request(
+            "POST", "/laim/waf/events", payload=payload, extra_headers=_laim_forward_headers(request)
+        )
+    except BrokerBusinessError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.api_route("/laim/support/waf/{subpath:path}", methods=["GET", "POST"], tags=["laim-support-waf"])
+async def laim_support_waf(
+    subpath: str,
+    request: Request,
+    router: BrokerBackendRouter = Depends(get_router_broker),
+    authorization: Annotated[str | None, Header()] = None,
+    session_token: Annotated[str | None, Header(alias="X-Session-Token")] = None,
+) -> dict[str, Any]:
+    """Gestión del WAF para laim_maintenance (support_ops; lo valida backend_core)."""
+    _support_context(router, authorization, session_token)
+    path = f"/laim/support/waf/{subpath}"
+    if request.url.query:
+        path = f"{path}?{request.url.query}"
+    payload = await request.json() if request.method == "POST" else None
+    try:
+        return router.laim_support_request(
+            request.method, path, payload=payload, extra_headers=_laim_forward_headers(request)
+        )
+    except BrokerBusinessError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @app.get("/laim/support/installations/metrics", tags=["laim-support-installations"])
 def laim_support_installations_metrics(
     request: Request,

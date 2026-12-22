@@ -603,6 +603,17 @@ try:
 except Exception as e:
     logger.warning(f"⚠️ No se pudo registrar router LAIM users ops: {e}")
 
+# Routers del WAF (migración 039): ingesta del colector nginx_monitor
+# (waf_ingest) y gestión para laim_maintenance (support_ops).
+try:
+    _laim_waf_path = Path(__file__).resolve().parent / "router_laim_waf.py"
+    _laim_waf_module = _load_backend_module("router_laim_waf", _laim_waf_path)
+    app.include_router(_laim_waf_module.ingest_router)
+    app.include_router(_laim_waf_module.router)
+    logger.info("✅ Routers del WAF registrados")
+except Exception as e:
+    logger.warning(f"⚠️ No se pudo registrar el router del WAF: {e}")
+
 # Router de registro de instalaciones LAIM
 try:
     _laim_inst_path = Path(__file__).resolve().parent / "router_laim_installations.py"

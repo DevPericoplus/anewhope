@@ -213,3 +213,19 @@ async def support_installations_metrics(request: Request) -> Response:
 
 async def support_list_installations(request: Request) -> Response:
     return await _handle_support(request, "/laim/support/installations")
+
+
+async def support_waf(request: Request) -> Response:
+    """WAF (migración 039): eventos, atacantes, lista negra, solicitudes y modo.
+
+    Solo support_ops (laim_maintenance por util01 → :8010). La ingesta del
+    colector (/laim/waf/events) NO pasa por aquí: va directa al middleware
+    dentro de la red Docker del frontend.
+    """
+    subpath = str(request.path_params.get("subpath") or "")
+    if not subpath or ".." in subpath.split("/"):
+        return _json_error(400, "ruta no válida")
+    path = f"/laim/support/waf/{subpath}"
+    if request.url.query:
+        path = f"{path}?{request.url.query}"
+    return await _handle_support(request, path)
