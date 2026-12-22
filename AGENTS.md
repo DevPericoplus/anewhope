@@ -307,6 +307,46 @@ Las operaciones de **ficheros** (upload, download) y **descarga de paquetes/mode
 - Centralizar la lógica de negocio en Backend Core garantiza seguridad, permisos y coherencia.
 - El flujo permite escalar cada capa independientemente.
 
+## 3.2 WAF nginx + ModSecurity (usuario, 2026-12-22)
+
+Diseño y decisiones: laim_maintenance `internal/docs/WAF_ModSecurity.md`.
+
+- `src/apps/11_nginx_modsec`: imagen `anewhope-nginx-modsec` (pin
+  `version_nginx_modsec`), nginx + ModSecurity (≥ 3.0.15) + conector + CRS
+  **fijados** por `ARG` (CRS con su sha256). **Nunca** `latest`. La base vive en
+  `/etc/nginx/modsec-base`; Ansible monta lo variable en `/etc/nginx/modsec`.
+- Ingesta: colector `10_nginx_monitor` → middleware `POST /laim/waf/events` →
+  broker → backend_core (`router_laim_waf.py`). JWT propio
+  `operation=waf_ingest`, `caller=nginx_monitor`
+  (`2_shared_application/security/laim_waf_auth.py`): **nunca** vale un token de
+  soporte para ingestar ni al revés.
+- **Secreto PROPIO** `LAIM_WAF_SECRET` (vault `laim_waf_secret` de
+  anh_ansible_environments, en el frontend para el colector y en el backend para
+  backend_core). **Nunca** `LAIM_SUPPORT_SECRET` para el WAF; laim_maintenance
+  **no** tiene el secreto del WAF: el descifrado lo hace backend_core y el valor
+  viaja en el sobre support_ops del detalle.
+- **Rotación**: `LAIM_WAF_SECRET_PREVIOUS` (solo en backend_core). La ingesta
+  acepta los dos; el descifrado prueba el actual y luego el anterior. Cada
+  sobre lleva `k` (huella de la clave) y la BD `valor_clave`/`uri_clave`.
+  `POST /laim/support/waf/rotation/reencrypt` (`{"confirm": true}`) re-cifra
+  por lotes, idempotente y reanudable; un valor que no descifra ninguno de los
+  dos **no se toca** y se informa. `GET /laim/support/waf/rotation` da cuántos
+  hay con cada clave.
+- Migración 039 (`laim_core_db`): eventos (`bloqueada`/`sospechosa`, IP en
+  claro), reglas con el **valor del ataque cifrado** (AES-256-GCM, HKDF
+  `laim-waf-value-v1`; también contraseñas, tokens y cookies: decisión del
+  usuario), lista negra y solicitudes (alta/baja lógicas), cambios de modo y
+  caché GeoIP por red. **Sin purga automática**; sin permisos DELETE.
+- Gestión: `/laim/support/waf/*` (support_ops desde laim_maintenance por
+  laimweb `/api/support/waf/*`). El valor descifrado **solo** sale en
+  `GET /laim/support/waf/events/{id}`; **nunca** en listados, agregados ni logs.
+- GeoIP: RDAP público con **solo la IP**, 1 consulta/s, sin bloquear la
+  ingesta; las IPs de una red guardada heredan su país.
+- Pruebas: `3_backend/tests/test_laim_waf_*.py` (SQLite real),
+  `10_nginx_monitor/test_waf.py` (fixtures reales de ModSecurity 3.0.19 + CRS
+  4.25.2), `7_service_frontend/tests/test_waf_paths.py`,
+  `2_shared_application/tests/test_laim_waf_auth.py`.
+
 ## 4. Error Handling
 * **Specific Exceptions:** Never use bare `except:`. Always catch specific exceptions (e.g., `ValueError`, `KeyError`).
 * **Custom Exceptions:** Create domain-specific exception classes inheriting from `Exception`.

@@ -49,6 +49,7 @@ from laim_web.support_gateway import (
     support_user_deactivate,
     support_installations_metrics,
     support_list_installations,
+    support_waf,
 )
 
 _activity_logger_path = (
@@ -225,6 +226,7 @@ app._api.routes.append(Route("/api/support/users/{user_id:int}/status", support_
 app._api.routes.append(Route("/api/support/users/{user_id:int}/deactivate", support_user_deactivate, methods=["POST"]))
 app._api.routes.append(Route("/api/support/installations/metrics", support_installations_metrics, methods=["GET"]))
 app._api.routes.append(Route("/api/support/installations", support_list_installations, methods=["GET"]))
+app._api.routes.append(Route("/api/support/waf/{subpath:path}", support_waf, methods=["GET", "POST"]))
 
 app.add_page(
     index_page,

@@ -6445,6 +6445,51 @@ async def laim_support_patch_user(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
+# --- WAF (migración 039) ------------------------------------------------------
+# Ingesta del colector nginx_monitor (JWT waf_ingest; lo valida backend_core)
+# y gestión para laim_maintenance (support_ops). Solo red interna: el nginx
+# público no tiene location /laim/waf ni /laim/support.
+@app.post("/laim/waf/events")
+async def laim_waf_ingest(
+    payload: dict[str, Any],
+    router: Annotated[RouterMiddleware, Depends(get_router_middleware)],
+    authorization: Annotated[str | None, Header()] = None,
+    caller: Annotated[str | None, Header(alias="X-Laim-Caller")] = None,
+    client_app: Annotated[str | None, Header(alias="X-Client-App")] = None,
+) -> dict[str, Any]:
+    """Lote de eventos del WAF hacia backend_core (broker → core)."""
+    try:
+        return router.laim_support_request(
+            "POST", "/laim/waf/events", payload=payload,
+            authorization=authorization or "", caller=caller or "", client_app=client_app or "",
+        )
+    except BusinessRuleError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
+@app.api_route("/laim/support/waf/{subpath:path}", methods=["GET", "POST"])
+async def laim_support_waf(
+    subpath: str,
+    request: Request,
+    router: Annotated[RouterMiddleware, Depends(get_router_middleware)],
+    authorization: Annotated[str | None, Header()] = None,
+    caller: Annotated[str | None, Header(alias="X-Laim-Caller")] = None,
+    client_app: Annotated[str | None, Header(alias="X-Client-App")] = None,
+) -> dict[str, Any]:
+    """Gestión del WAF (eventos, atacantes, lista negra, modo): solo support_ops."""
+    path = f"/laim/support/waf/{subpath}"
+    if request.url.query:
+        path = f"{path}?{request.url.query}"
+    payload = await request.json() if request.method == "POST" else None
+    try:
+        return router.laim_support_request(
+            request.method, path, payload=payload,
+            authorization=authorization or "", caller=caller or "", client_app=client_app or "",
+        )
+    except BusinessRuleError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
 @app.get("/laim/support/installations/metrics")
 async def laim_support_installations_metrics(
     router: Annotated[RouterMiddleware, Depends(get_router_middleware)],
