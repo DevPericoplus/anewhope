@@ -20,7 +20,10 @@ version_backend_ia: 0.8.7
 version_fmanagement: 0.8.3
 version_laimweb: 0.13.3
 version_laim_forum: 0.7.24
-version_nginx_monitor: 0.1.3
+version_nginx_monitor: 0.2.0
+# WAF del nginx de publicación (src/apps/11_nginx_modsec): nginx 1.31.8,
+# ModSecurity 3.0.19, conector 1.0.6 y CRS 4.25.2 fijados en su Dockerfile.
+version_nginx_modsec: 0.1.0
 
 # Infrastructure versions
 python_version: "3.13"
