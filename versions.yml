@@ -31,5 +31,10 @@ python_trainer_version: "3.12"
 go_version: "1.25"
 redis_version: "8.4.0"
 mariadb_version: "10.6"
-nginx_version: "latest"
+# nginx del frontend con el WAF apagado. Igual que el FROM de la imagen del
+# WAF (src/apps/11_nginx_modsec/Dockerfile, ARG NGINX_VERSION): encender o
+# apagar el WAF no cambia la versión de nginx. Nunca «latest» (cada pull
+# podía traer otra). Lo vigila anh_ansible_environments
+# test/test_nginx_modsec_image.py.
+nginx_version: "1.31.8"
 node_version: "20"
